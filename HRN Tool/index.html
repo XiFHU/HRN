@@ -85,6 +85,13 @@
   .set-tab.on { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
   .set-tab .n { margin-left:5px; font-size:11px; opacity:.8; }
   .set-tab.has { border-color:#4fb286; }
+  .pf-badge { display:inline-block; padding:1px 7px; border-radius:8px; font-size:11.5px; font-weight:600; margin:1px 3px 1px 0; }
+  .pf-b-Large { background:#dde7f5; color:#1f4f8f; } .pf-b-Severe { background:#f8d7d3; color:#9b2c20; }
+  .pf-b-Growing { background:#fff2cc; color:#7a5a00; } .pf-b-Combined { background:#e9ddf5; color:#5b3a8c; }
+  .pf-grp { border:1px solid var(--line); border-radius:8px; padding:6px 8px; margin:0 0 6px; background:#fff; }
+  .pf-grp.off { opacity:.55; }
+  .pf-tabs button { border:1px solid var(--line); background:#fff; padding:4px 12px; border-radius:6px; cursor:pointer; }
+  .pf-tabs button.on { background:#12263a; color:#fff; border-color:#12263a; }
   .cm-overlay { position:fixed; inset:0; z-index:5000; background:var(--bg); display:flex; flex-direction:column; }
   .cm-head { display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; padding:10px 16px; background:#12263a; color:#fff; }
   .cm-head h2 { margin:0; font-size:16px; color:#fff; }
@@ -198,6 +205,10 @@
       <label>Crash file</label>
       <input type="file" id="crashFile" accept=".csv,.tsv,.txt,.xlsx,.xlsm">
       <div class="status" id="crashStatus"></div>
+      <div id="pfLaunch" class="card hidden" style="margin:6px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span><b>Crash profile</b> <span class="status" style="margin:0">quick look at the FHWA / NHTSA emphasis areas (crash file only, no roads needed)</span></span>
+        <span style="flex:1"></span><button class="btn secondary" id="pfOpenBtn">Open crash profile &rsaquo;</button>
+      </div>
       <label>Road file</label>
       <input type="file" id="roadFile" accept=".geojson,.json,.gpkg,.zip">
       <div class="status" id="roadStatus"></div>
@@ -224,16 +235,37 @@
 
     <!-- STEP 2 -->
     <section data-step="2" class="hidden">
-      <h2>2 &middot; Choose the crash type to focus on</h2>
-      <p class="hint">Pick the column that holds the crash type (collision manner, pedestrian flag, first harmful event, ...) then tick the values to study.</p>
-      <label>Crash-type column</label>
-      <select id="focusCol"></select>
-      <div class="actions" style="margin-top:8px">
-        <button class="link" id="focusAll">select all</button><button class="link" id="focusNone">clear</button>
+      <h2>2 &middot; Choose what to focus on</h2>
+      <div class="actions" style="gap:16px;margin:0 0 6px">
+        <label style="display:flex;gap:6px;font-weight:600;margin:0"><input type="radio" name="fmode" value="type" checked> Crash type</label>
+        <label style="display:flex;gap:6px;font-weight:600;margin:0"><input type="radio" name="fmode" value="group"> Custom focus group</label>
       </div>
-      <div class="checklist" id="focusVals"></div>
-      <label>Name for this group (table heading)</label>
-      <input type="text" id="g1Name" value="Focus" placeholder="e.g. Severe">
+      <label style="margin-top:0">Name for this group (table heading)</label>
+      <input type="text" id="g1Name" value="Focus" placeholder="e.g. Rear End, Motorcycle involved, Young driver">
+      <div id="fmType">
+        <p class="hint">Pick the column that holds the crash type (collision manner, pedestrian flag, first harmful event, ...) then tick the values to study.
+          Each value can also be analysed on its own in Step 3.</p>
+        <label>Crash-type column</label>
+        <select id="focusCol"></select>
+        <div class="actions" style="margin-top:8px">
+          <button class="link" id="focusAll">select all</button><button class="link" id="focusNone">clear</button>
+        </div>
+        <div class="checklist" id="focusVals"></div>
+      </div>
+      <div id="fmGroup" class="hidden">
+        <p class="hint">Focus on any group of crashes, from any column, number ranges or age groups, or several columns together. Examples:
+          <b>motorcycle involved</b> = VEH1_TYPE, VEH2_TYPE <i>or</i> VEH3_TYPE is Motorcycle; <b>young drivers</b> = DRV1_AGE 16&ndash;20;
+          <b>motorcycle with a young rider</b> = VEH1_TYPE Motorcycle <i>and</i> DRV1_AGE 16&ndash;20. The columns used here are left out of the Step 3 scan
+          (they would only repeat the group).</p>
+        <label>Combine the conditions</label>
+        <select id="fgMatch">
+          <option value="any">any condition matches (OR) &mdash; e.g. vehicle 1, 2 or 3 is a motorcycle</option>
+          <option value="all">all conditions match (AND) &mdash; e.g. motorcycle and rider 16&ndash;20</option>
+        </select>
+        <div id="fgRows" style="margin-top:6px"></div>
+        <div class="actions" style="margin-top:4px"><button class="link" id="fgAdd">+ add condition</button></div>
+        <div class="actions" style="margin-top:6px"><button class="btn" id="fgApply">Apply focus group</button><span class="status" id="fgStatus" style="margin:0"></span></div>
+      </div>
 
       <details id="g2Box">
         <summary>Optional: a second group shown in the factor table (e.g. KSI = K + A)</summary>
@@ -341,7 +373,7 @@
           <button class="btn secondary" id="topNBtn">Apply</button>
           <button class="link" id="clearSel">clear</button>
         </div>
-        <div id="screenBox" class="card hidden" style="margin-top:10px"></div>
+        <div id="screenCard" class="card hidden" style="margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"></div>
         <div class="scroll-table" style="margin-top:8px"><table class="factors" id="factorTable"></table></div>
         <div class="status" id="selCount"></div>
         <div class="actions" style="margin-top:6px">
@@ -437,6 +469,39 @@
   </div>
 </div>
 
+<div class="cm-overlay hidden" id="pfOverlay" style="z-index:4800">
+  <div class="cm-head">
+    <h2>Crash profile &middot; emphasis areas (FHWA / NHTSA)</h2>
+    <span id="pfInfo" style="font-size:12.5px;color:#c9d6e2"></span>
+    <span class="sp"></span>
+    <label>Severity <select id="pfLevel" style="padding:3px 6px;border-radius:5px;border:0"><option value="ksi">KSI (fatal + serious)</option><option value="fatal">Fatal only</option></select></label>
+    <button class="btn secondary" id="pfSave" title="Save the column mapping and groups to a file, to reuse with the next data file">Save mapping</button>
+    <button class="btn secondary" id="pfLoadBtn">Load mapping</button><input type="file" id="pfLoad" accept=".json" class="hidden">
+    <button class="btn secondary" id="pfXlsx">Download Excel</button>
+    <button class="btn" id="pfClose">Close</button>
+  </div>
+  <div class="cm-body">
+    <div class="cm-grid" id="pfMain"><div class="status">Reading the crash file ...</div></div>
+    <div class="cm-side" id="pfSide" style="width:430px"></div>
+  </div>
+</div>
+
+<div class="cm-overlay hidden" id="scrOverlay" style="z-index:4900">
+  <div class="cm-head">
+    <h2>Screening results</h2>
+    <span id="scrInfo" style="font-size:12.5px;color:#c9d6e2"></span>
+    <span class="sp"></span>
+    <button class="btn secondary" id="scrCm" title="Rebuild the Spearman matrix from the ticked ordered columns">Correlation matrix</button>
+    <button class="btn secondary" id="scrCv" title="Rebuild Cramer's V from the ticked unordered columns">Cram&eacute;r&rsquo;s V</button>
+    <button class="btn secondary" id="scrCp">Compare with binomial test &rsaquo;</button>
+    <button class="btn" id="scrClose">Close</button>
+  </div>
+  <div class="cm-body">
+    <div class="cm-grid" id="screenBox"></div>
+    <div class="cm-side" id="scrSide"></div>
+  </div>
+</div>
+
 <div class="cm-overlay hidden" id="cpOverlay" style="z-index:5400">
   <div class="cm-head">
     <h2>Spearman + Cram&eacute;r&rsquo;s V vs binomial test</h2>
@@ -456,6 +521,7 @@
 </div>
 
 <div class="cm-card hidden" id="cmCard"></div>
+<div class="cm-card hidden" id="ctCard" style="z-index:6100"></div>
 <div class="cm-overlay hidden" id="cvOverlay">
   <div class="cm-head">
     <h2>Cram&eacute;r&rsquo;s V matrix</h2>
@@ -509,17 +575,60 @@ const S = {
 };
 
 /* ---------- API ---------- */
-async function api(path, body) {
-  const res = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
-  const data = await res.json();
+/* Column dropdowns are always sorted A-Z (case-insensitive, numbers in natural order: VEH2 before VEH10).
+   Placeholder options ("(none)", "whole network", blank) stay on top. Applies to every column list,
+   including ones built later, through a MutationObserver. */
+const COLUMN_SELECTS = "#latCol, #lonCol, #focusCol, #g2Col, #extraCol, #byCol, #hrnWithin, #ccCol, #pfSevCol, #pfDate, [data-fgcol], [data-pfccol], [data-pfrole]";
+const colCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+function sortColumnSelect(sel) {
+  if (sel._sorting) return;
+  const opts = [...sel.options];
+  if (opts.length < 3) return;
+  const isTop = (o) => o.value === "" || /^[(\u2014-]/.test(o.text.trim()) || /^whole network$/i.test(o.text.trim());
+  const top = opts.filter(isTop), rest = opts.filter((o) => !isTop(o));
+  const sorted = rest.slice().sort((a, b) => colCollator.compare(a.text.trim(), b.text.trim()));
+  if (sorted.every((o, i) => o === rest[i]) && top.every((o, i) => o === opts[i])) return;  // already in order
+  sel._sorting = true;
+  const keepVal = sel.multiple ? null : sel.value, keepSel = sel.multiple ? new Set([...sel.selectedOptions].map((o) => o.value)) : null;
+  [...top, ...sorted].forEach((o) => sel.appendChild(o));
+  if (sel.multiple) [...sel.options].forEach((o) => { o.selected = keepSel.has(o.value); });
+  else sel.value = keepVal;
+  sel._sorting = false;
+}
+function sortColumnSelectsIn(root) {
+  if (!root || root.nodeType !== 1) return;
+  if (root.matches && root.matches(COLUMN_SELECTS)) sortColumnSelect(root);
+  root.querySelectorAll && root.querySelectorAll(COLUMN_SELECTS).forEach(sortColumnSelect);
+}
+new MutationObserver((muts) => {
+  const seen = new Set();
+  muts.forEach((m) => {
+    const t = m.target.nodeName === "SELECT" ? m.target : m.target.closest ? m.target.closest("select") : null;
+    if (t && t.matches(COLUMN_SELECTS)) seen.add(t);
+    m.addedNodes.forEach((n) => { if (n.nodeType === 1) { if (n.matches(COLUMN_SELECTS)) seen.add(n); n.querySelectorAll && n.querySelectorAll(COLUMN_SELECTS).forEach((x) => seen.add(x)); } });
+  });
+  seen.forEach(sortColumnSelect);
+}).observe(document.documentElement, {childList: true, subtree: true});
+
+/* read a server reply; a page instead of data means the running app.py is older than this page */
+async function readReply(res, path) {
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); }
+  catch (e) {
+    throw new Error(/^\s*</.test(text)
+      ? `The server doesn't know "${path.split("?")[0]}". The running app.py is older than this page: replace app.py with the latest one, close run.bat and start it again, then press Ctrl+F5.`
+      : "The server sent an unreadable reply.");
+  }
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
 }
+async function api(path, body) {
+  const res = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  return readReply(res, path);
+}
 async function apiGet(path) {
-  const res = await fetch(path);
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(data.error || res.statusText);
-  return data;
+  return readReply(await fetch(path), path);
 }
 async function upload(kind, file) {
   const res = await fetch("/api/upload?kind=" + kind, {method: "POST", headers: {"X-Filename": encodeURIComponent(file.name)}, body: file});
@@ -584,7 +693,7 @@ function drawCrashPoints(data) {
 
 /* ---------- Stepper ---------- */
 function renderStepper() {
-  const names = ["1 Data & map", "2 Crash type", "3 Factors", "4 Final map"];
+  const names = ["1 Data & map", "2 Focus", "3 Factors", "4 High-risk network"];
   $("stepper").innerHTML = names.map((n, i) => {
     const s = i + 1;
     const cls = ["step-pill", s === S.step ? "active" : "", s < S.maxStep ? "done" : ""].join(" ");
@@ -600,7 +709,7 @@ function goStep(n) {
 }
 function unlock(n) { S.maxStep = Math.max(S.maxStep, n); renderStepper(); }
 function invalidateFrom(n) { // reset downstream results when upstream choices change
-  if (n <= 3) { S.scan = null; S.selected = new Map(); S.sets = {}; S.cur = ALL; S.cm = null; S.cv = null; if ($("screenBox")) $("screenBox").classList.add("hidden"); $("scanOut").classList.add("hidden"); $("to4").disabled = true; if ($("setTabs")) renderSetTabs(); }
+  if (n <= 3) { S.scan = null; S.selected = new Map(); S.sets = {}; S.cur = ALL; S.cm = null; S.cv = null; if ($("screenCard")) $("screenCard").classList.add("hidden"); $("scrOverlay").classList.add("hidden"); $("scanOut").classList.add("hidden"); $("to4").disabled = true; if ($("setTabs")) renderSetTabs(); }
   if (n <= 2) { $("to3").disabled = true; }
   S.maxStep = Math.min(S.maxStep, n);
   renderStepper();
@@ -626,7 +735,8 @@ $("crashFile").onchange = async (e) => {
     if (d.latlon.projected_warning) $("crashCrs").value = "";
     setStatus($("crashStatus"), `${fmt(d.rows)} crashes, ${d.columns.length} columns${d.sheet ? " \u2014 read from " + d.sheet : ""}${d.merged ? `; ${fmt(d.merged)} spelling variants merged (e.g. CITY STREET = City Street)` : ""}`, "ok");
     invalidateFrom(2); $("to2").classList.add("hidden");
-  } catch (err) { S.crash = null; setStatus($("crashStatus"), err.message, "err"); }
+    S.pf = null; $("pfLaunch").classList.remove("hidden");
+  } catch (err) { S.crash = null; $("pfLaunch").classList.add("hidden"); setStatus($("crashStatus"), err.message, "err"); }
   updateBuildEnabled();
 };
 
@@ -679,7 +789,9 @@ $("to2").onclick = async () => { goStep(2); await loadFocusColumns(); };
 async function loadFocusColumns() {
   if (S.focusCols.length && S.focusColsFor === S.mapStats) return;
   const d = await apiGet("/api/focus-columns");
-  S.focusCols = d.columns; S.focusColsFor = S.mapStats;
+  S.focusCols = d.columns; S.focusColsFor = S.mapStats; S.focusAll = d.all || d.columns.map((c) => c.name);
+  fgRows = []; S.fgApplied = false; S.fgDef = null;
+  if (S.pendingFocus) setTimeout(applyPendingFocus, 0);
   const names = d.columns.map((c) => c.name);
   fillSelect($("focusCol"), names, names[0]);
   fillSelect($("extraCol"), names, null, true);
@@ -763,8 +875,11 @@ function focusChanged() {
 }
 function renderFocusSummary() {
   const n = focusItems.filter((i) => focusSel.has(i.value)).reduce((a, i) => a + i.count, 0);
+  const def = S.focus && S.focus.column === "Focus group" && S.fgDef
+    ? S.fgDef.parts.map((p) => `${esc(p.column)} = ${p.values.map(esc).join(" / ")}`).join(S.fgDef.match === "all" ? " <i>and</i> " : " <i>or</i> ") : null;
   $("focusSummary").innerHTML = focusSel.size
-    ? `<b>${esc(g1Name())}</b> = <b>${[...focusSel].map(esc).join(", ")}</b> &mdash; about <b>${fmt(n)}</b> matched crashes before any optional restriction.`
+    ? (def ? `<b>${esc(g1Name())}</b> = ${def} &mdash; <b>${fmt(n)}</b> crashes before any optional restriction.`
+           : `<b>${esc(g1Name())}</b> = <b>${[...focusSel].map(esc).join(", ")}</b> &mdash; about <b>${fmt(n)}</b> matched crashes before any optional restriction.`)
       + (S.group2 ? `<br>Second group <b>${esc(g2Name())}</b> = ${esc(S.group2.column)}: ${S.group2.values.map(esc).join(", ")}` : "")
       + (S.extra ? "<br>Restricted to " + esc(S.extra.column) + ": " + S.extra.values.map(esc).join(", ") : "")
     : "Tick at least one crash type.";
@@ -776,6 +891,610 @@ $("g2Col").onchange = loadG2Values;
 $("focusAll").onclick = () => { focusItems.forEach((i) => focusSel.add(i.value)); renderChecklist($("focusVals"), focusItems, focusSel, focusChanged); focusChanged(); };
 $("focusNone").onclick = () => { focusSel.clear(); renderChecklist($("focusVals"), focusItems, focusSel, focusChanged); focusChanged(); };
 $("to3").onclick = () => { goStep(3); renderSetTabs(); };
+
+
+/* ---------- Step 1: crash profile (FHWA / NHTSA emphasis areas) ---------- */
+const PF_COLORS = ["#4e79a7", "#f28e2b", "#e15759", "#59a14f", "#b07aa1", "#edc948", "#76b7b2", "#ff9da7"];
+S.pf = null;  // {det, severity, date_column, roles, groups:[{name,match,conditions,on,key}], res, chart:Set(idx), view}
+$("pfOpenBtn").onclick = pfOpen;
+async function pfOpen() {
+  $("pfOverlay").classList.remove("hidden");
+  if (S.pf && S.pf.det) { pfRenderSide(); if (S.pf.res) pfRenderMain(); return; }
+  $("pfMain").innerHTML = '<div class="status">Reading the crash file and suggesting columns ...</div>'; $("pfSide").innerHTML = "";
+  try {
+    const det = await api("/api/profile-detect", {});
+    S.pf = {det, severity: det.severity || {column: "", ksi: [], fatal: []}, date_column: det.date_column || "",
+      roles: det.roles, groups: det.groups.map((g) => ({...g, on: g.found})), res: null, chart: null, view: "bubble", vals: {}};
+    if (S.pf.severity.column) await pfLoadVals(S.pf.severity.column);
+    pfRenderSide(); pfRun();
+  } catch (err) { $("pfMain").innerHTML = `<div class="status err">${esc(err.message)}</div>`; }
+}
+$("pfClose").onclick = () => $("pfOverlay").classList.add("hidden");
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("pfOverlay").classList.contains("hidden")) return;
+  $("pfClose").click();
+});
+async function pfLoadVals(col) {
+  if (!col || S.pf.vals[col]) return S.pf.vals[col];
+  try { S.pf.vals[col] = await api("/api/profile-values", {column: col}); } catch (err) { S.pf.vals[col] = {items: [], err: err.message}; }
+  return S.pf.vals[col];
+}
+const pfCols = () => S.pf.det.columns.map((c) => c.name);
+let pfTimer = null;
+function pfDirty() { clearTimeout(pfTimer); pfTimer = setTimeout(pfRun, 500); }
+function pfPayload() {
+  return {severity: S.pf.severity, level: $("pfLevel").value, date_column: S.pf.date_column || null,
+    groups: S.pf.groups.filter((g) => g.on && g.conditions.length).map((g) => ({name: g.name, match: g.match, conditions: g.conditions}))};
+}
+$("pfLevel").onchange = pfRun;
+async function pfRun() {
+  if (!S.pf) return;
+  const pl = pfPayload();
+  if (!pl.groups.length) { $("pfMain").innerHTML = '<div class="status warn">No group is switched on, or no group has a condition.</div>'; return; }
+  $("pfInfo").textContent = "Calculating ...";
+  try {
+    const d = await api("/api/profile", pl);
+    S.pf.res = d; S.pf.resGroups = pl.groups;
+    if (!S.pf.chart || [...S.pf.chart].some((i) => i >= d.rows.length)) {
+      S.pf.chart = new Set(d.rows.map((r, i) => [r.s, i]).filter((x) => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]));
+    }
+    pfRenderMain();
+  } catch (err) { $("pfMain").innerHTML = `<div class="status err">${esc(err.message)}</div>`; $("pfInfo").textContent = ""; }
+}
+
+/* setup panel: severity, date, data roles, groups */
+function pfRenderSide() {
+  const P = S.pf, cols = pfCols(), sv = P.severity, sevVals = (P.vals[sv.column] || {}).items || [];
+  const colOpts = (sel, blank) => (blank ? `<option value="">${blank}</option>` : "") + cols.map((c) => `<option ${c === sel ? "selected" : ""}>${esc(c)}</option>`).join("");
+  const chk = (list, key) => sevVals.map((it) => `<label><input type="checkbox" data-pfsev="${key}" value="${esc(it.label)}" ${list.includes(it.label) ? "checked" : ""}>
+      <span>${esc(it.label)}</span><span class="n">${fmt(it.n)}</span></label>`).join("");
+  let h = `<h4 style="margin:0 0 4px">1 &middot; Severity</h4>
+    <label>Severity column</label><select id="pfSevCol">${colOpts(sv.column, "(choose)")}</select>
+    <div class="row" style="gap:8px"><div><label>KSI values (fatal + serious)</label><div class="checklist" style="max-height:130px">${chk(sv.ksi, "ksi")}</div></div>
+      <div><label>Fatal values</label><div class="checklist" style="max-height:130px">${chk(sv.fatal, "fatal")}</div></div></div>
+    <label>Crash date or year (for the trend)</label><select id="pfDate">${colOpts(P.date_column, "(none)")}</select>
+    <h4 style="margin:12px 0 4px">2 &middot; Columns for each data role</h4>
+    <p class="hint" style="margin:0 0 4px">Suggested from the column names and values &mdash; change them to fit your data, then click <b>Suggest group values</b>.</p>`;
+  Object.entries(P.det.role_names).forEach(([k, nm]) => {
+    const sel = P.roles[k] || [];
+    h += `<label style="margin-top:4px">${esc(nm)} <span class="status" style="margin:0;font-weight:400">${sel.length ? sel.length + " column" + (sel.length > 1 ? "s" : "") : "none"}</span></label>
+      <select multiple size="3" data-pfrole="${k}" style="width:100%" title="Ctrl / Cmd + click to pick several">${[...sel, ...cols.filter((c) => !sel.includes(c))].map((c) => `<option ${sel.includes(c) ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+  });
+  h += `<div class="actions" style="margin:6px 0"><button class="btn secondary" id="pfSuggest">Suggest group values from these columns</button></div>
+    <h4 style="margin:12px 0 4px">3 &middot; Groups</h4>
+    <p class="hint" style="margin:0 0 4px">FHWA / NHTSA emphasis areas. Untick to leave out; <b>edit</b> to change columns or values; add your own.</p>`;
+  P.groups.forEach((g, gi) => {
+    const def = g.conditions.map((c) => `${esc(c.column)} = ${c.items.map((i) => esc(i.label)).slice(0, 4).join(" / ")}${c.items.length > 4 ? " &hellip;" : ""}`).join(g.match === "all" ? " <i>and</i> " : " <i>or</i> ");
+    h += `<div class="pf-grp ${g.on ? "" : "off"}">
+      <div style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-pfon="${gi}" ${g.on ? "checked" : ""}>
+        <b style="flex:1">${esc(g.name)}</b><button class="link" data-pfedit="${gi}">${g.edit ? "done" : "edit"}</button>
+        ${g.key ? "" : `<button class="link" data-pfdel="${gi}">remove</button>`}</div>
+      <div class="status" style="margin:2px 0 0;white-space:normal">${def || "<i>not found in this data &mdash; click edit to choose the column and values</i>"}</div>
+      ${g.edit ? pfEditorHtml(gi) : ""}</div>`;
+  });
+  h += `<div class="actions"><button class="link" id="pfAdd">+ add your own group</button></div>
+    <h4 style="margin:12px 0 4px">Badges</h4>
+    <p class="hint" style="margin:0"><span class="pf-badge pf-b-Large">Large</span> share of severe &ge; 10% &middot;
+      <span class="pf-badge pf-b-Severe">Severe</span> severity ratio &ge; 1.5 and p &lt; 0.05 &middot;
+      <span class="pf-badge pf-b-Growing">Growing</span> trend at least 5 points/yr above all severe crashes &middot;
+      <span class="pf-badge pf-b-Combined">Combined</span> overlaps another group 1.5&times; more than chance (&ge; 5 crashes). Grey = fewer than 5 severe crashes.</p>`;
+  $("pfSide").innerHTML = h;
+  $("pfSevCol").onchange = async () => { sv.column = $("pfSevCol").value; sv.ksi = []; sv.fatal = []; await pfLoadVals(sv.column); pfRenderSide(); };
+  $("pfSide").querySelectorAll("[data-pfsev]").forEach((cb) => cb.onchange = () => {
+    const list = sv[cb.dataset.pfsev]; const i = list.indexOf(cb.value);
+    if (cb.checked && i < 0) list.push(cb.value); if (!cb.checked && i >= 0) list.splice(i, 1); pfDirty();
+  });
+  $("pfDate").onchange = () => { P.date_column = $("pfDate").value; pfDirty(); };
+  $("pfSide").querySelectorAll("[data-pfrole]").forEach((sel) => sel.onchange = () => { P.roles[sel.dataset.pfrole] = [...sel.selectedOptions].map((o) => o.value); });
+  $("pfSuggest").onclick = async () => {
+    const d = await api("/api/profile-suggest", {roles: P.roles});
+    const custom = P.groups.filter((g) => !g.key);
+    P.groups = d.groups.map((g) => ({...g, on: g.found})).concat(custom);
+    pfRenderSide(); pfRun();
+  };
+  $("pfSide").querySelectorAll("[data-pfon]").forEach((cb) => cb.onchange = () => { P.groups[+cb.dataset.pfon].on = cb.checked; pfRenderSide(); pfDirty(); });
+  $("pfSide").querySelectorAll("[data-pfedit]").forEach((b) => b.onclick = async () => {
+    const g = P.groups[+b.dataset.pfedit]; g.edit = !g.edit;
+    if (g.edit) { if (!g.conditions.length) g.conditions.push({column: cols[0], items: []}); for (const c of g.conditions) await pfLoadVals(c.column); }
+    else { g.conditions = g.conditions.filter((c) => c.items.length); g.on = g.on || g.conditions.length > 0; pfDirty(); }
+    pfRenderSide();
+  });
+  $("pfSide").querySelectorAll("[data-pfdel]").forEach((b) => b.onclick = () => { P.groups.splice(+b.dataset.pfdel, 1); pfRenderSide(); pfDirty(); });
+  $("pfAdd").onclick = async () => {
+    P.groups.push({key: null, name: "My group " + (P.groups.filter((g) => !g.key).length + 1), match: "any", conditions: [{column: cols[0], items: []}], on: true, edit: true});
+    await pfLoadVals(cols[0]); pfRenderSide();
+  };
+  pfBindEditor();
+}
+function pfEditorHtml(gi) {
+  const g = S.pf.groups[gi], cols = pfCols();
+  return `<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px">
+    ${g.key ? "" : `<label>Name</label><input type="text" data-pfname="${gi}" value="${esc(g.name)}">`}
+    <label>Combine</label><select data-pfmatch="${gi}"><option value="any" ${g.match !== "all" ? "selected" : ""}>any condition (OR)</option><option value="all" ${g.match === "all" ? "selected" : ""}>all conditions (AND)</option></select>
+    ${g.conditions.map((c, ci) => {
+      const v = S.pf.vals[c.column] || {items: []}, sel = new Set(c.items.map((i) => i.label));
+      return `<div style="margin-top:6px"><div style="display:flex;gap:6px"><select data-pfccol="${gi}:${ci}" style="flex:1;min-width:0">${cols.map((x) => `<option ${x === c.column ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+        <button class="link" data-pfcdel="${gi}:${ci}">remove</button></div>
+        ${v.err ? `<div class="status err">${esc(v.err)}</div>` : ""}
+        <div class="checklist" style="max-height:140px">${(v.items || []).map((it, k) => `<label><input type="checkbox" data-pfcv="${gi}:${ci}:${k}" ${sel.has(it.label) ? "checked" : ""}><span>${esc(it.label)}</span><span class="n">${fmt(it.n)}</span></label>`).join("")}</div></div>`;
+    }).join("")}
+    <button class="link" data-pfcadd="${gi}">+ add condition</button></div>`;
+}
+function pfBindEditor() {
+  const P = S.pf, q = (sel) => $("pfSide").querySelectorAll(sel);
+  q("[data-pfname]").forEach((inp) => inp.onchange = () => { P.groups[+inp.dataset.pfname].name = inp.value.trim() || "My group"; pfRenderSide(); pfDirty(); });
+  q("[data-pfmatch]").forEach((sel) => sel.onchange = () => { P.groups[+sel.dataset.pfmatch].match = sel.value; pfDirty(); });
+  q("[data-pfccol]").forEach((sel) => sel.onchange = async () => {
+    const [gi, ci] = sel.dataset.pfccol.split(":").map(Number); const c = P.groups[gi].conditions[ci];
+    c.column = sel.value; c.items = []; await pfLoadVals(c.column); pfRenderSide();
+  });
+  q("[data-pfcdel]").forEach((b) => b.onclick = () => { const [gi, ci] = b.dataset.pfcdel.split(":").map(Number); P.groups[gi].conditions.splice(ci, 1); pfRenderSide(); pfDirty(); });
+  q("[data-pfcadd]").forEach((b) => b.onclick = async () => { const g = P.groups[+b.dataset.pfcadd]; g.conditions.push({column: pfCols()[0], items: []}); await pfLoadVals(pfCols()[0]); pfRenderSide(); });
+  q("[data-pfcv]").forEach((cb) => cb.onchange = () => {
+    const [gi, ci, k] = cb.dataset.pfcv.split(":").map(Number), c = P.groups[gi].conditions[ci], it = P.vals[c.column].items[k];
+    if (cb.checked) c.items.push({label: it.label, op: it.op, value: it.value, kind: it.kind}); else c.items = c.items.filter((x) => x.label !== it.label);
+    pfDirty();
+  });
+}
+
+/* results: table, charts, overlap matrix */
+const pfPct = (x, d = 1) => x == null ? "" : (100 * x).toFixed(d) + "%";
+function pfSpark(vals) {
+  if (!vals || vals.length < 2) return "";
+  const mx = Math.max(...vals, 1), w = 70, h = 18;
+  const pts = vals.map((v, i) => `${(i * w / (vals.length - 1)).toFixed(1)},${(h - 2 - v / mx * (h - 4)).toFixed(1)}`).join(" ");
+  return `<svg width="${w}" height="${h}" style="vertical-align:middle"><polyline points="${pts}" fill="none" stroke="#4e79a7" stroke-width="1.6"/></svg>`;
+}
+function pfRenderMain() {
+  const d = S.pf.res, lv = d.level === "fatal" ? "Fatal" : "KSI";
+  $("pfInfo").textContent = `${lv}: ${fmt(d.S)} of ${fmt(d.N)} crashes (${pfPct(d.base)})` + (d.years ? ` · ${d.years[0]}–${d.years[d.years.length - 1]}` : "");
+  const order = d.rows.map((r, i) => i).sort((a, b) => d.rows[b].s - d.rows[a].s);
+  let h = `<p class="hint" style="margin:0 0 6px">Groups overlap (a crash can be motorcycle <i>and</i> impaired), so shares don't add up to 100%.
+    ${fmt(d.none)} ${lv} crashes (${pfPct(d.none / d.S)}) are in none of the groups.</p>
+    <table class="cc" style="width:100%"><thead><tr><th class="l">Group</th><th>Crashes</th><th>${lv}</th><th class="l" style="min-width:120px">Share of ${lv}</th>
+      <th title="${lv} crashes / crashes in the group">${lv} rate</th><th title="(group ${lv} rate) / (overall ${lv} rate ${pfPct(d.base)})">Severity ratio</th><th>p</th>
+      <th title="Average change per year in ${lv} crashes (all ${lv}: ${d.overall_trend == null ? "-" : (d.overall_trend >= 0 ? "+" : "") + pfPct(d.overall_trend, 0)})">Trend / yr</th>
+      <th class="l">Badges</th><th></th></tr></thead><tbody>`;
+  order.forEach((i) => {
+    const r = d.rows[i], grey = r.small ? ' style="color:var(--muted)"' : "";
+    h += `<tr${grey}><td class="l" style="text-align:left">${esc(r.name)}${r.small ? ' <span class="status" style="margin:0">(small numbers)</span>' : ""}</td>
+      <td>${fmt(r.n)}</td><td><b>${fmt(r.s)}</b></td>
+      <td class="l" style="text-align:left"><span style="display:inline-block;height:9px;width:${Math.max(1, 90 * r.share_s)}px;background:#4e79a7;border-radius:2px;vertical-align:middle"></span> ${pfPct(r.share_s)}</td>
+      <td>${pfPct(r.rate)}</td><td style="font-weight:600;color:${r.ratio >= 1.5 ? "#9b2c20" : "inherit"}">${r.ratio == null ? "" : r.ratio.toFixed(2) + "&times;"}</td><td>${pFmt(r.p)}</td>
+      <td>${r.trend == null ? "&ndash;" : `${pfSpark(r.by_year)} ${(r.trend >= 0 ? "+" : "") + pfPct(r.trend, 0)}`}</td>
+      <td class="l" style="text-align:left">${r.badges.map((b) => `<span class="pf-badge pf-b-${b}">${b}</span>`).join("")}</td>
+      <td><button class="link" data-pfuse="${i}" title="Open Step 2 with this group as a custom focus group">Use as focus group &rsaquo;</button></td></tr>`;
+  });
+  h += `</tbody></table>
+    <h3 style="margin:16px 0 6px">How the groups overlap (${lv} crashes)</h3>
+    <div class="actions" style="margin:0 0 6px;gap:8px;align-items:center">
+      <span class="pf-tabs"><button data-pfview="bubble" class="${S.pf.view === "bubble" ? "on" : ""}">Bubbles</button>
+        <button data-pfview="upset" class="${S.pf.view === "upset" ? "on" : ""}">UpSet</button></span>
+      <span class="status" style="margin:0">Groups in the chart (best 4&ndash;8):</span>
+      ${d.rows.map((r, i) => r.s ? `<label style="display:inline-flex;gap:4px;margin:0;font-weight:400"><input type="checkbox" data-pfchart="${i}" ${S.pf.chart.has(i) ? "checked" : ""}>${esc(r.name)}</label>` : "").join("")}
+      <span style="flex:1"></span><button class="link" id="pfSvg">SVG</button><button class="link" id="pfPng">PNG</button></div>
+    ${S.pf.view === "bubble" ? `<div class="actions" style="margin:0 0 6px;gap:8px;align-items:center">
+      <label style="display:inline-flex;gap:6px;margin:0;font-weight:400">Layout <select id="pfBubMode" style="width:auto">
+        <option value="all" ${S.pf.bubMode !== "star" ? "selected" : ""}>overlapping bubbles</option>
+        <option value="star" ${S.pf.bubMode === "star" ? "selected" : ""}>one group in the centre + links</option></select></label>
+      ${S.pf.bubMode === "star" ? `<label style="display:inline-flex;gap:6px;margin:0;font-weight:400">Centre group <select id="pfCentre" style="width:auto">
+        ${d.rows.map((r, i) => r.s ? `<option value="${i}" ${i === pfCentre() ? "selected" : ""}>${esc(r.name)}</option>` : "").join("")}</select></label>` : ""}</div>` : ""}
+    <div id="pfChart" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px"></div>
+    <h3 style="margin:16px 0 6px">Overlap matrix</h3>
+    <p class="hint" style="margin:0 0 4px">${lv} crashes in both groups &middot; % of the row group &middot; lift (P(A and B) / (P(A) P(B)); &gt; 1 = together more than chance). Purple = Combined.</p>
+    <div id="pfMatrix" style="overflow:auto"></div>`;
+  $("pfMain").innerHTML = h;
+  $("pfMain").querySelectorAll("[data-pfuse]").forEach((b) => b.onclick = () => pfUseAsFocus(+b.dataset.pfuse));
+  $("pfMain").querySelectorAll("[data-pfview]").forEach((b) => b.onclick = () => { S.pf.view = b.dataset.pfview; pfRenderMain(); });
+  $("pfMain").querySelectorAll("[data-pfchart]").forEach((cb) => cb.onchange = () => { cb.checked ? S.pf.chart.add(+cb.dataset.pfchart) : S.pf.chart.delete(+cb.dataset.pfchart); pfDrawChart(); });
+  $("pfSvg").onclick = () => pfExportChart("svg"); $("pfPng").onclick = () => pfExportChart("png");
+  if ($("pfBubMode")) $("pfBubMode").onchange = () => { S.pf.bubMode = $("pfBubMode").value; pfRenderMain(); };
+  if ($("pfCentre")) $("pfCentre").onchange = () => { S.pf.centre = +$("pfCentre").value; S.pf.chart.add(S.pf.centre); pfRenderMain(); };
+  pfDrawChart(); pfDrawMatrix();
+}
+function pfDrawMatrix() {
+  const d = S.pf.res, idx = d.rows.map((r, i) => i).filter((i) => d.rows[i].s > 0);
+  const pair = (a, b) => d.pairs.find((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a));
+  let h = `<table class="cc"><thead><tr><th></th>${idx.map((j) => `<th title="${esc(d.rows[j].name)}" style="max-width:90px;white-space:normal;font-size:11px">${esc(d.rows[j].name)}</th>`).join("")}</tr></thead><tbody>`;
+  idx.forEach((i) => {
+    h += `<tr><td class="l" style="text-align:left;white-space:nowrap">${esc(d.rows[i].name)}</td>` + idx.map((j) => {
+      if (i === j) return `<td style="background:#eef1f4">${fmt(d.rows[i].s)}</td>`;
+      const p = pair(i, j); if (!p || !p.n) return "<td>&middot;</td>";
+      const pc = p.a === i ? p.pct_a : p.pct_b, bg = p.combined ? "#e9ddf5" : p.lift >= 1 ? "#f6f2fb" : "#fff";
+      return `<td style="background:${bg}" title="${esc(d.rows[i].name)} and ${esc(d.rows[j].name)}: ${p.n} crashes, ${pfPct(pc, 0)} of ${esc(d.rows[i].name)}, lift ${p.lift == null ? "-" : p.lift.toFixed(2)}">
+        <b>${fmt(p.n)}</b><br><small>${pfPct(pc, 0)} &middot; ${p.lift == null ? "" : p.lift.toFixed(1) + "&times;"}</small></td>`;
+    }).join("") + "</tr>";
+  });
+  $("pfMatrix").innerHTML = h + "</tbody></table>";
+}
+
+/* area-proportional Euler (bubble) layout: circle area = severe crashes, overlap area ~ shared crashes */
+function lensArea(r1, r2, d) {
+  if (d >= r1 + r2) return 0;
+  if (d <= Math.abs(r1 - r2)) return Math.PI * Math.min(r1, r2) ** 2;
+  const a = r1 * r1 * Math.acos((d * d + r1 * r1 - r2 * r2) / (2 * d * r1)), b = r2 * r2 * Math.acos((d * d + r2 * r2 - r1 * r1) / (2 * d * r2));
+  return a + b - 0.5 * Math.sqrt((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2));
+}
+function targetDist(r1, r2, area) {
+  if (area <= 0) return r1 + r2;
+  if (area >= Math.PI * Math.min(r1, r2) ** 2 * 0.999) return Math.abs(r1 - r2);
+  let lo = Math.abs(r1 - r2), hi = r1 + r2;
+  for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (lensArea(r1, r2, m) > area) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+function eulerLayout(sizes, inter) {
+  const n = sizes.length, r = sizes.map((s) => Math.sqrt(s / Math.PI));
+  const T = [], disj = [];
+  for (let i = 0; i < n; i++) { T[i] = []; disj[i] = []; for (let j = 0; j < n; j++) {
+    const a = i === j ? 0 : inter[i][j] * 1; T[i][j] = i === j ? 0 : targetDist(r[i], r[j], a); disj[i][j] = a <= 0; } }
+  const stress = (P) => { let s = 0; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const dd = Math.hypot(P[i][0] - P[j][0], P[i][1] - P[j][1]); if (disj[i][j] && dd >= T[i][j]) continue; s += (dd - T[i][j]) ** 2; } return s; };
+  let best = null, bestS = Infinity;
+  const R = r.reduce((a, b) => a + b, 0);
+  for (let rs = 0; rs < 6; rs++) {
+    let P = r.map((_, i) => { const a = 2 * Math.PI * i / n + rs; return [Math.cos(a) * R * 0.6 * (0.5 + Math.random()), Math.sin(a) * R * 0.6 * (0.5 + Math.random())]; });
+    for (let it = 0; it < 1500; it++) {
+      const lr = 0.25 * (1 - it / 1500) + 0.02, G = P.map(() => [0, 0]);
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], dd = Math.hypot(dx, dy) || 1e-6;
+        if (disj[i][j] && dd >= T[i][j] + 0.05 * Math.min(r[i], r[j])) continue;
+        const want = disj[i][j] ? T[i][j] + 0.05 * Math.min(r[i], r[j]) : T[i][j], g = (dd - want) / dd;
+        G[i][0] -= g * dx; G[i][1] -= g * dy; G[j][0] += g * dx; G[j][1] += g * dy;
+      }
+      P = P.map((p, i) => [p[0] + lr * G[i][0] / 2, p[1] + lr * G[i][1] / 2]);
+    }
+    const s = stress(P); if (s < bestS) { bestS = s; best = P; }
+  }
+  let err = 0, tot = 0;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = lensArea(r[i], r[j], Math.hypot(best[i][0] - best[j][0], best[i][1] - best[j][1])); err += Math.abs(a - inter[i][j]); tot += inter[i][j]; }
+  return {P: best, r, fit: tot ? Math.max(0, 1 - err / tot) : 1};
+}
+function pfDrawChart() {
+  const d = S.pf.res, sel = [...S.pf.chart].filter((i) => d.rows[i] && d.rows[i].s > 0).sort((a, b) => d.rows[b].s - d.rows[a].s);
+  if (sel.length < 1) { $("pfChart").innerHTML = '<div class="status">Tick at least one group for the chart.</div>'; return; }
+  if (S.pf.view === "upset") return pfDrawUpset(sel);
+  if (S.pf.bubMode === "star") return pfDrawStar(sel);
+  const pair = (a, b) => { const p = d.pairs.find((q) => (q.a === a && q.b === b) || (q.a === b && q.b === a)); return p ? p.n : 0; };
+  const sizes = sel.map((i) => d.rows[i].s), inter = sel.map((i) => sel.map((j) => i === j ? 0 : pair(i, j)));
+  const L = eulerLayout(sizes, inter);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  L.P.forEach((p, i) => { x0 = Math.min(x0, p[0] - L.r[i]); x1 = Math.max(x1, p[0] + L.r[i]); y0 = Math.min(y0, p[1] - L.r[i]); y1 = Math.max(y1, p[1] + L.r[i]); });
+  // drawing area on the left, legend (colour = group name) on the right
+  const lvT = d.level === "fatal" ? "fatal" : "KSI";
+  const meas = (() => { const cv = pfMeasure.ctx || (pfMeasure.ctx = document.createElement("canvas").getContext("2d"));
+    return (t, px, bold) => { cv.font = `${bold ? "700 " : ""}${px}px Inter, Arial, sans-serif`; return cv.measureText(t).width * 1.12; }; })();
+  const pairW = Math.max(0, ...sel.flatMap((gi, k) => sel.filter((gj, m) => m > k).map((gj) => meas(d.rows[gi].name + " + " + d.rows[gj].name, 12))));
+  const grpW = Math.max(0, ...sel.map((gi) => meas(d.rows[gi].name + " (" + fmt(d.rows[gi].s) + ")", 13)));
+  const LG = Math.ceil(Math.max(220, grpW + 50, pairW + 96)) + 16;
+  const W = 660 + LG, H = Math.max(540, 82 + sel.length * 30 + 20 + sel.length * (sel.length - 1) / 2 * 18), pad = 26, DW = W - LG, sc = Math.min((DW - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+  const X = (x) => pad + (x - x0) * sc + ((DW - 2 * pad) - (x1 - x0) * sc) / 2, Y = (y) => pad + (y - y0) * sc + ((H - 2 * pad) - (y1 - y0) * sc) / 2;
+  const lv = d.level === "fatal" ? "fatal" : "KSI";
+  let g = "", lab = "", legend = "";
+  const boxes = [];  // placed labels, to nudge new ones off them
+  const place = (x, y, w, h, dirx, diry) => {
+    const hit = (bx, by) => boxes.some((q) => Math.abs(q[0] - bx) < (q[2] + w) / 2 + 2 && Math.abs(q[1] - by) < (q[3] + h) / 2 + 2);
+    const px = -diry, py = dirx;  // perpendicular
+    for (const k of [0, 1, -1, 2, -2, 3, -3]) { const bx = x + px * k * (h + 3), by = y + py * k * (h + 3); if (!hit(bx, by)) { boxes.push([bx, by, w, h]); return [bx, by]; } }
+    boxes.push([x, y, w, h]); return [x, y];
+  };
+  sel.forEach((gi, k) => {
+    const c = PF_COLORS[k % PF_COLORS.length], cx = X(L.P[k][0]), cy = Y(L.P[k][1]), rr = L.r[k] * sc;
+    g += `<circle class="pf-bub" data-k="${k}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rr.toFixed(1)}" fill="${c}" fill-opacity="0.40" stroke="${c}" stroke-width="1.8"/>`;
+  });
+  // group totals: in the part of the circle away from its overlaps
+  sel.forEach((gi, k) => {
+    const cx = X(L.P[k][0]), cy = Y(L.P[k][1]), rr = L.r[k] * sc;
+    let vx = 0, vy = 0;
+    sel.forEach((gj, m) => { if (m !== k && inter[k][m] > 0) { const w = inter[k][m]; vx += (L.P[k][0] - L.P[m][0]) * w; vy += (L.P[k][1] - L.P[m][1]) * w; } });
+    const vn = Math.hypot(vx, vy), ux = vn ? vx / vn : 0, uy = vn ? vy / vn : 0, off = vn ? 0.66 : 0;
+    const fs = Math.max(13, Math.min(20, rr / 3.5)), txt = fmt(d.rows[gi].s), w = txt.length * fs * 0.62 + 8;
+    const [lx, ly] = place(cx + ux * rr * off, cy + uy * rr * off, w, fs + 4, ux, uy);
+    lab += `<text x="${lx.toFixed(1)}" y="${(ly + fs * 0.36).toFixed(1)}" text-anchor="middle" font-size="${fs}" font-weight="700" fill="#12263a"><title>${esc(d.rows[gi].name)}</title>${txt}</text>`;
+    legend += `<g class="pf-lg" data-k="${k}" transform="translate(${DW + 12},${40 + k * 30})" style="cursor:default"><rect width="18" height="18" rx="4" fill="${PF_COLORS[k % PF_COLORS.length]}" fill-opacity="0.55" stroke="${PF_COLORS[k % PF_COLORS.length]}"/>
+      <text x="26" y="13.5" font-size="13" fill="#1d2733">${esc(d.rows[gi].name)} <tspan fill="#5b6470">(${fmt(d.rows[gi].s)})</tspan></text></g>`;
+  });
+  // pairwise overlaps: listed in the legend (not drawn on the bubbles), largest first
+  const pairs = [];
+  sel.forEach((gi, k) => sel.forEach((gj, m) => { if (m > k && inter[k][m] > 0) pairs.push({k, m, n: inter[k][m]}); }));
+  pairs.sort((p1, p2) => p2.n - p1.n);
+  const short = (t, n) => t.length > n ? t.slice(0, n - 1) + "…" : t;
+  const dot = (k, x) => `<circle cx="${x}" cy="-4" r="5" fill="${PF_COLORS[k % PF_COLORS.length]}" fill-opacity="0.7" stroke="${PF_COLORS[k % PF_COLORS.length]}"/>`;
+  const y0p = 52 + sel.length * 30;
+  legend = `<text x="${DW + 12}" y="24" font-size="12" font-weight="600" fill="#5b6470">Group (${lv} crashes)</text>` + legend
+    + `<text x="${DW + 12}" y="${y0p}" font-size="12" font-weight="600" fill="#5b6470">Overlaps (${lv} crashes in both)</text>`
+    + (pairs.length ? pairs.map((p, j) => `<g class="pf-lp" data-k="${p.k}" data-m="${p.m}" data-n="${p.n}" transform="translate(${DW + 12},${y0p + 20 + j * 18})" style="cursor:default">
+        <rect x="-4" y="-14" width="${LG - 16}" height="18" fill="transparent"/>
+        <text x="40" y="0" text-anchor="end" font-size="12" font-weight="700" fill="#111">${fmt(p.n)}</text>
+        ${dot(p.k, 52)}${dot(p.m, 64)}<text x="76" y="0" font-size="12" fill="#1d2733">${esc(d.rows[sel[p.k]].name)} + ${esc(d.rows[sel[p.m]].name)}</text></g>`).join("")
+      : `<text x="${DW + 12}" y="${y0p + 20}" font-size="11.5" fill="#5b6470">none</text>`);
+  $("pfChart").innerHTML = `<svg id="pfSvgEl" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:Inter,Arial,sans-serif">
+    <rect width="${W}" height="${H}" fill="#fff"/>${g}${lab}${legend}</svg>
+    <div id="pfTip" class="hidden" style="position:absolute;z-index:10;pointer-events:none;background:#12263a;color:#fff;padding:8px 10px;border-radius:7px;font-size:12.5px;line-height:1.45;max-width:340px;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
+    <div class="status" style="margin:2px 0 0">Circle area = ${lv} crashes; the number in each circle is the group total. Hover a bubble or a legend row for details. Overlaps are listed in the legend (exact counts);
+      overlap areas on the drawing are approximate (layout fit ${Math.round(100 * L.fit)}%). Three-way overlaps are in the UpSet view.</div>`;
+  pfBindHover(sel, inter);
+}
+function pfMeasure() {}
+function pfBindHover(sel, inter) {
+  const d = S.pf.res, box = $("pfChart"), tip = $("pfTip"), lv = d.level === "fatal" ? "fatal" : "KSI";
+  box.style.position = "relative";
+  const bubs = [...box.querySelectorAll(".pf-bub")];
+  const focus = (ks) => bubs.forEach((b) => { const on = !ks || ks.includes(+b.dataset.k);
+    b.setAttribute("fill-opacity", on ? (ks ? "0.62" : "0.40") : "0.08"); b.setAttribute("stroke-opacity", on ? "1" : "0.25"); });
+  const show = (e, html) => {
+    tip.innerHTML = html; tip.classList.remove("hidden");
+    const r = box.getBoundingClientRect(); let x = e.clientX - r.left + 14, y = e.clientY - r.top + 14;
+    if (x + tip.offsetWidth > r.width) x = e.clientX - r.left - tip.offsetWidth - 14;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  };
+  const hide = () => { tip.classList.add("hidden"); focus(null); };
+  const groupHtml = (k) => {
+    const r = d.rows[sel[k]], ov = sel.map((gj, m) => ({m, n: inter[k][m]})).filter((o) => o.m !== k && o.n > 0).sort((a, b) => b.n - a.n);
+    return `<b>${esc(r.name)}</b><br>${fmt(r.s)} ${lv} crashes &middot; ${pfPct(r.share_s)} of all ${lv}<br>${fmt(r.n)} crashes in the group &middot; ${lv} rate ${pfPct(r.rate)}`
+      + (r.ratio != null ? ` &middot; ${r.ratio.toFixed(2)}&times; the average` : "")
+      + (r.badges.length ? `<br>${r.badges.join(", ")}` : "")
+      + (ov.length ? `<br><span style="color:#c9d6e2">Also in:</span><br>` + ov.map((o) => `&nbsp;&nbsp;${esc(d.rows[sel[o.m]].name)}: <b>${fmt(o.n)}</b> (${Math.round(100 * o.n / r.s)}%)`).join("<br>") : "")
+      + `<br><span style="color:#c9d6e2">In none of the other chosen groups: ${fmt(r.only)}</span>`;
+  };
+  bubs.forEach((b) => { b.onmousemove = (e) => { focus([+b.dataset.k]); show(e, groupHtml(+b.dataset.k)); }; b.onmouseleave = hide; });
+  box.querySelectorAll(".pf-lg").forEach((g) => { g.onmousemove = (e) => { focus([+g.dataset.k]); show(e, groupHtml(+g.dataset.k)); }; g.onmouseleave = hide; });
+  box.querySelectorAll(".pf-lp").forEach((g) => {
+    g.onmousemove = (e) => {
+      const k = +g.dataset.k, m = +g.dataset.m, n = +g.dataset.n, a = d.rows[sel[k]], b = d.rows[sel[m]];
+      focus([k, m]);
+      show(e, `<b>${esc(a.name)}</b> + <b>${esc(b.name)}</b><br>${fmt(n)} ${lv} crashes in both<br>${Math.round(100 * n / a.s)}% of ${esc(a.name)} &middot; ${Math.round(100 * n / b.s)}% of ${esc(b.name)}`);
+    };
+    g.onmouseleave = hide;
+  });
+}
+function pfCentre() {
+  const d = S.pf.res;
+  if (S.pf.centre != null && d.rows[S.pf.centre] && d.rows[S.pf.centre].s) return S.pf.centre;
+  // default: the group with the highest severity ratio among the large ones, else the largest
+  const big = d.rows.map((r, i) => [r, i]).filter(([r]) => r.s >= 0.1 * d.S);
+  const pick = (big.length ? big : d.rows.map((r, i) => [r, i])).sort((a, b) => (b[0].ratio || 0) - (a[0].ratio || 0))[0];
+  return pick ? pick[1] : 0;
+}
+/* "one group in the centre": bubbles sized by crashes, placed around the centre group without overlapping;
+   the link to each bubble shows the crashes in both groups (thicker = more) and their share of the centre group */
+function pfDrawStar(sel) {
+  const d = S.pf.res, c = pfCentre(), lv = d.level === "fatal" ? "fatal" : "KSI";
+  const pairN = (a, b) => { const p = d.pairs.find((q) => (q.a === a && q.b === b) || (q.a === b && q.b === a)); return p ? p.n : 0; };
+  const R0 = Math.sqrt(d.rows[c].s / Math.PI);
+  const S_ = sel.filter((i) => i !== c).map((i) => ({i, r: Math.sqrt(d.rows[i].s / Math.PI), n: pairN(c, i)}));
+  const rmax = Math.max(R0, ...S_.map((t) => t.r));
+  // satellites ordered by shared crashes, alternating sides so the big links spread out
+  S_.sort((a, b) => b.n - a.n);
+  let gap = 1.0 * rmax, fit = false;
+  for (let tries = 0; tries < 40 && !fit; tries++, gap *= 1.12) {
+    S_.forEach((t) => { t.dist = R0 + t.r + gap; });
+    const need = S_.map((t) => 2 * Math.asin(Math.min(1, (t.r * 1.25 + 0.1 * rmax) / t.dist)));
+    fit = need.reduce((x, y) => x + y, 0) <= 2 * Math.PI || S_.length < 2;
+    if (fit) {
+      const extra = (2 * Math.PI - need.reduce((x, y) => x + y, 0)) / Math.max(1, S_.length);
+      const order = [];
+      for (let x = 0, y = S_.length - 1; x <= y; x++, y--) { order.push(x); if (x !== y) order.push(y); }
+      let ang = -Math.PI / 2 - (need[order[0]] + extra) / 2;
+      order.forEach((k) => { const w = need[k] + extra; S_[k].a = ang + w / 2; ang += w; });
+    }
+  }
+  const pts = [[0, 0, R0]].concat(S_.map((t) => [Math.cos(t.a) * t.dist, Math.sin(t.a) * t.dist, t.r]));
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  pts.forEach(([x, y, r]) => { x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r); y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r); });
+  const W = 900, H = 580, pad = 46, sc = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+  const X = (x) => W / 2 + (x - (x0 + x1) / 2) * sc, Y = (y) => H / 2 + (y - (y0 + y1) / 2) * sc;
+  const nmax = Math.max(1, ...S_.map((t) => t.n));
+  const words = (txt, max) => { const out = [""]; txt.split(" ").forEach((w) => { if ((out[out.length - 1] + " " + w).trim().length > max) out.push(w); else out[out.length - 1] = (out[out.length - 1] + " " + w).trim(); }); return out; };
+  const label = (x, y, name, sub, rr, bold) => {
+    const fs = Math.max(10.5, Math.min(bold ? 17 : 14, rr / 3.2)), lines = words(name, Math.max(8, Math.floor(rr * 2 / (fs * 0.58))));
+    const y0_ = y - (lines.length * fs * 1.1 + fs) / 2 + fs * 0.85;
+    return lines.map((ln, k) => `<text x="${x.toFixed(1)}" y="${(y0_ + k * fs * 1.1).toFixed(1)}" text-anchor="middle" font-size="${fs}" font-weight="${bold ? 700 : 600}" fill="#1d2733">${esc(ln)}</text>`).join("")
+      + `<text x="${x.toFixed(1)}" y="${(y0_ + lines.length * fs * 1.1 + 1).toFixed(1)}" text-anchor="middle" font-size="${fs - 1.5}" fill="#3d4652">${sub}</text>`;
+  };
+  let links = "", bub = "", lab = "";
+  const cx0 = X(0), cy0 = Y(0);
+  S_.forEach((t, k) => {
+    const colr = PF_COLORS[(k + 1) % PF_COLORS.length], ux = Math.cos(t.a), uy = Math.sin(t.a);
+    const cx = X(ux * t.dist), cy = Y(uy * t.dist), rr = t.r * sc;
+    const ax = X(ux * R0), ay = Y(uy * R0), bx = X(ux * (t.dist - t.r)), by = Y(uy * (t.dist - t.r));
+    const w = t.n ? 2 + 16 * t.n / nmax : 1, pc = Math.round(100 * t.n / d.rows[c].s);
+    links += `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="#8d99a6" stroke-opacity="0.55" stroke-width="${w.toFixed(1)}" ${t.n ? "" : 'stroke-dasharray="4 4"'}/>`;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2;
+    lab += `<g><title>${esc(d.rows[c].name)} and ${esc(d.rows[t.i].name)}: ${t.n} ${lv} crashes &#8212; ${pc}% of ${esc(d.rows[c].name)}, ${Math.round(100 * t.n / d.rows[t.i].s)}% of ${esc(d.rows[t.i].name)}</title>
+      <rect x="${(mx - 34).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="68" height="22" rx="11" fill="#fff" stroke="#c9d1da"/>
+      <text x="${mx.toFixed(1)}" y="${(my + 4.5).toFixed(1)}" text-anchor="middle" font-size="12.5" fill="#111"><tspan font-weight="700">${fmt(t.n)}</tspan> &#183; ${pc}%</text></g>`;
+    bub += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rr.toFixed(1)}" fill="${colr}" fill-opacity="0.32" stroke="${colr}" stroke-width="1.6"><title>${esc(d.rows[t.i].name)}: ${d.rows[t.i].s}</title></circle>`;
+    lab += label(cx, cy, d.rows[t.i].name, `${fmt(d.rows[t.i].s)} ${lv}`, rr, false);
+  });
+  bub = `<circle cx="${cx0}" cy="${cy0}" r="${R0 * sc}" fill="#12263a" fill-opacity="0.12" stroke="#12263a" stroke-width="2.2"><title>${esc(d.rows[c].name)}: ${d.rows[c].s}</title></circle>` + bub;
+  lab += label(cx0, cy0, d.rows[c].name, `${fmt(d.rows[c].s)} ${lv}`, R0 * sc, true);
+  const list = S_.map((t) => `${esc(d.rows[t.i].name)} <b>${fmt(t.n)}</b> (${Math.round(100 * t.n / d.rows[c].s)}%)`).join(" &middot; ");
+  $("pfChart").innerHTML = `<svg id="pfSvgEl" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:Inter,Arial,sans-serif">
+    <rect width="${W}" height="${H}" fill="#fff"/>${links}${bub}${lab}</svg>
+    <div class="status" style="margin:2px 0 0">Bubble area = ${lv} crashes. Each link = ${lv} crashes in both groups &middot; % of <b>${esc(d.rows[c].name)}</b>; thicker = more shared crashes.
+      Pick another centre group above to see its links; all overlaps at once are in the UpSet view or the matrix.</div>
+    <div class="status" style="margin:2px 0 0">${esc(d.rows[c].name)} ${lv} crashes that are also: ${list || "&ndash;"}</div>`;
+}
+function pfDrawUpset(sel) {
+  const d = S.pf.res, K = sel.length, pos = new Map(sel.map((g, k) => [g, k]));
+  // project the exact combinations onto the chosen groups
+  const agg = new Map();
+  d.combos.forEach((c) => { const key = c.sets.filter((s) => pos.has(s)).map((s) => pos.get(s)).sort((a, b) => a - b).join(","); if (key) agg.set(key, (agg.get(key) || 0) + c.n); });
+  const combos = [...agg.entries()].map(([k, n]) => ({sets: k.split(",").map(Number), n})).sort((a, b) => b.n - a.n).slice(0, 18);
+  const mx = Math.max(...combos.map((c) => c.n), 1), smx = Math.max(...sel.map((g) => d.rows[g].s), 1);
+  const maxLab = Math.max(...sel.map((g) => (d.rows[g].name + " (" + d.rows[g].s + ")").length));
+  const left = 96 + Math.ceil(maxLab * 6.6), colW = 34, top = 20, barH = 190, rowH = 24, W = left + combos.length * colW + 20, H = top + barH + 20 + K * rowH + 10;
+  let s = `<rect width="${W}" height="${H}" fill="#fff"/>`;
+  combos.forEach((c, i) => {
+    const x = left + i * colW + 6, h = barH * c.n / mx;
+    s += `<rect x="${x}" y="${top + barH - h}" width="${colW - 12}" height="${h}" fill="#12263a"><title>${c.sets.map((k) => esc(d.rows[sel[k]].name)).join(" + ")}: ${c.n}</title></rect>
+      <text x="${x + (colW - 12) / 2}" y="${top + barH - h - 3}" text-anchor="middle" font-size="10">${c.n}</text>`;
+  });
+  sel.forEach((g, k) => {
+    const y = top + barH + 20 + k * rowH + rowH / 2;
+    if (k % 2 === 0) s += `<rect x="0" y="${y - rowH / 2}" width="${W}" height="${rowH}" fill="#f6f7f9"/>`;
+    const bw = 70 * d.rows[g].s / smx;
+    s += `<rect x="${left - 10 - bw}" y="${y - 6}" width="${bw}" height="12" fill="${PF_COLORS[k % PF_COLORS.length]}"/>
+      <text x="${left - 14 - bw}" y="${y + 4}" text-anchor="end" font-size="11.5">${esc(d.rows[g].name)} (${d.rows[g].s})</text>`;
+  });
+  combos.forEach((c, i) => {
+    const cx = left + i * colW + colW / 2, ys = c.sets.map((k) => top + barH + 20 + k * rowH + rowH / 2);
+    sel.forEach((g, k) => { const y = top + barH + 20 + k * rowH + rowH / 2, on = c.sets.includes(k);
+      s += `<circle cx="${cx}" cy="${y}" r="6" fill="${on ? "#12263a" : "#d5dae0"}"/>`; });
+    if (ys.length > 1) s += `<line x1="${cx}" x2="${cx}" y1="${Math.min(...ys)}" y2="${Math.max(...ys)}" stroke="#12263a" stroke-width="2.5"/>`;
+  });
+  $("pfChart").innerHTML = `<svg id="pfSvgEl" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:Inter,Arial,sans-serif">${s}</svg>
+    <div class="status" style="margin:2px 0 0">Each bar = ${d.level === "fatal" ? "fatal" : "KSI"} crashes in exactly that combination of the chosen groups (dots). Left bars = group totals.</div>`;
+}
+function pfExportChart(kind) {
+  const el = $("pfSvgEl"); if (!el) return;
+  const xml = new XMLSerializer().serializeToString(el), name = "crash_profile_" + S.pf.view;
+  if (kind === "svg") { download(name + ".svg", xml, "image/svg+xml"); return; }
+  const vb = el.viewBox.baseVal, img = new Image(), cv = document.createElement("canvas");
+  cv.width = vb.width * 2; cv.height = vb.height * 2;
+  img.onload = () => { const c = cv.getContext("2d"); c.scale(2, 2); c.drawImage(img, 0, 0);
+    cv.toBlob((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = name + ".png"; a.click(); }); };
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+}
+$("pfXlsx").onclick = async () => {
+  try {
+    const res = await fetch("/api/profile-xlsx", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(pfPayload())});
+    if (!res.ok) { let m = res.statusText; try { m = (await res.json()).error || m; } catch (e) { /* not JSON */ } throw new Error(m); }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await res.blob()); a.download = "crash_profile.xlsx"; a.click();
+  } catch (err) { $("pfInfo").textContent = "Download failed: " + err.message; }
+};
+$("pfSave").onclick = () => {
+  if (!S.pf) return;
+  const P = S.pf, out = {hrn_profile_mapping: 1, severity: P.severity, date_column: P.date_column, roles: P.roles,
+    groups: P.groups.map((g) => ({key: g.key, name: g.name, match: g.match, on: g.on, conditions: g.conditions}))};
+  download("hrn_profile_mapping.json", JSON.stringify(out, null, 1), "application/json");
+};
+$("pfLoadBtn").onclick = () => $("pfLoad").click();
+$("pfLoad").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f || !S.pf) return;
+  try {
+    const m = JSON.parse(await f.text()), cols = new Set(pfCols()), have = (c) => cols.has(c);
+    if (m.severity && have(m.severity.column)) { S.pf.severity = m.severity; await pfLoadVals(m.severity.column); }
+    if (m.date_column && have(m.date_column)) S.pf.date_column = m.date_column;
+    if (m.roles) Object.keys(m.roles).forEach((k) => { S.pf.roles[k] = (m.roles[k] || []).filter(have); });
+    if (m.groups) S.pf.groups = m.groups.map((g) => ({...g, conditions: (g.conditions || []).filter((c) => have(c.column))}));
+    const missing = (m.groups || []).flatMap((g) => (g.conditions || []).map((c) => c.column)).filter((c) => !have(c));
+    pfRenderSide(); pfRun();
+    $("pfInfo").textContent = missing.length ? `Loaded. Not in this file: ${[...new Set(missing)].join(", ")}` : "Mapping loaded.";
+  } catch (err) { $("pfInfo").textContent = "Could not read the mapping: " + err.message; }
+  e.target.value = "";
+};
+function pfUseAsFocus(i) {
+  const g = S.pf.resGroups[i]; if (!g) return;
+  S.pendingFocus = g;
+  $("pfOverlay").classList.add("hidden");
+  if (S.mapStats) { goStep(2); loadFocusColumns().then(applyPendingFocus); }
+  else setStatus($("crashStatus"), `"${g.name}" will be filled in as the focus group in Step 2 once the map is built (upload the roads and click Build).`, "ok");
+}
+async function applyPendingFocus() {
+  const g = S.pendingFocus; if (!g || !S.focusAll) return;
+  S.pendingFocus = null;
+  document.querySelector("input[name=fmode][value=group]").checked = true;
+  $("fmType").classList.add("hidden"); $("fmGroup").classList.remove("hidden");
+  $("g1Name").value = g.name; $("fgMatch").value = g.match === "all" ? "all" : "any";
+  fgRows = [];
+  for (const c of g.conditions) if (S.focusAll.includes(c.column)) {
+    const row = {column: c.column, items: [], sel: new Set(c.items.map((x) => x.label))}; fgRows.push(row); await fgLoadRow(row);
+  }
+  fgRender(); fgDirty("Filled in from the crash profile &mdash; check the values, then click Apply focus group.");
+}
+
+/* ---------- Step 2: custom focus group ---------- */
+const FOCUS_COL = "Focus group";
+let fgRows = [];  // [{column, items: [{label, op, value, n}], sel: Set(label)}]
+const fmode = () => document.querySelector("input[name=fmode]:checked").value;
+document.querySelectorAll("input[name=fmode]").forEach((r) => r.onchange = async () => {
+  const g = fmode() === "group";
+  $("fmType").classList.toggle("hidden", g); $("fmGroup").classList.toggle("hidden", !g);
+  if (g) {
+    if (!fgRows.length) await fgAddRow();
+    if (S.focus && S.focus.column !== FOCUS_COL) { focusSel = new Set(); focusChanged(); }
+    fgDirty(S.fgApplied ? "" : "Pick the values, then click Apply focus group.");
+  } else {
+    if ($("focusCol").value === FOCUS_COL) { $("focusCol").value = [...$("focusCol").options].find((o) => o.value !== FOCUS_COL).value; }
+    await loadFocusValues();
+  }
+});
+function fgAllCols() { return (S.focusAll || []).filter((c) => c !== FOCUS_COL); }
+async function fgAddRow(column, preselect) {
+  const cols = fgAllCols();
+  const col = column || cols.find((c) => /veh.*type|unit.*type|body/i.test(c)) || cols[0];
+  const row = {column: col, items: [], sel: new Set(preselect || [])};
+  fgRows.push(row);
+  await fgLoadRow(row);
+}
+async function fgLoadRow(row) {
+  try { const d = await api("/api/focus-groups", {column: row.column}); row.items = d.items; row.grouped = d.grouped; row.err = ""; }
+  catch (err) { row.items = []; row.err = err.message; }
+  row.sel = new Set([...row.sel].filter((v) => row.items.some((i) => i.label === v)));
+  fgRender();
+}
+const siblingCols = (col) => {  // VEH1_TYPE -> VEH2_TYPE, VEH3_TYPE ...
+  if (!/\d/.test(col)) return [];
+  const re = new RegExp("^" + col.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\d+/, "\\d+") + "$");
+  return fgAllCols().filter((c) => c !== col && re.test(c) && !fgRows.some((r) => r.column === c));
+};
+function fgRender() {
+  const cols = fgAllCols();
+  $("fgRows").innerHTML = fgRows.map((r, i) => {
+    const sib = r.sel.size ? siblingCols(r.column) : [];
+    return `<div class="card" style="padding:6px 8px;margin:0 0 6px">
+      <div class="actions" style="margin:0 0 4px;gap:6px">
+        <b>${i ? ($("fgMatch").value === "all" ? "and" : "or") : "Condition"}</b>
+        <select data-fgcol="${i}" style="flex:1;min-width:0">${cols.map((c) => `<option ${c === r.column ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+        ${fgRows.length > 1 ? `<button class="link" data-fgdel="${i}">remove</button>` : ""}
+      </div>
+      ${r.err ? `<div class="status err">${esc(r.err)}</div>` : ""}
+      <div class="checklist" style="max-height:170px">${r.items.map((it, k) => `<label><input type="checkbox" data-fgi="${i}" data-k="${k}" ${r.sel.has(it.label) ? "checked" : ""}>
+        <span>${esc(it.label)}</span><span class="n">${fmt(it.n)}</span></label>`).join("")}</div>
+      ${sib.length ? `<button class="link" data-fgsib="${i}" title="Same values in the matching columns, combined with OR">+ also check ${sib.map(esc).join(", ")} for the same value${r.sel.size > 1 ? "s" : ""}</button>` : ""}
+    </div>`;
+  }).join("");
+  $("fgRows").querySelectorAll("[data-fgcol]").forEach((sel) => sel.onchange = () => { const r = fgRows[+sel.dataset.fgcol]; r.column = sel.value; r.sel = new Set(); fgDirty(); fgLoadRow(r); });
+  $("fgRows").querySelectorAll("[data-fgdel]").forEach((b) => b.onclick = () => { fgRows.splice(+b.dataset.fgdel, 1); fgDirty(); fgRender(); });
+  $("fgRows").querySelectorAll("[data-fgi]").forEach((cb) => cb.onchange = () => {
+    const r = fgRows[+cb.dataset.fgi], lb = r.items[+cb.dataset.k].label;
+    cb.checked ? r.sel.add(lb) : r.sel.delete(lb); fgDirty(); fgRender();
+  });
+  $("fgRows").querySelectorAll("[data-fgsib]").forEach((b) => b.onclick = async () => {
+    const r = fgRows[+b.dataset.fgsib];
+    if ($("fgMatch").value !== "any") $("fgMatch").value = "any";
+    for (const c of siblingCols(r.column)) await fgAddRow(c, [...r.sel]);
+    fgDirty();
+  });
+}
+function fgDirty(msg) {
+  S.fgApplied = false;
+  if (fmode() === "group") { $("to3").disabled = true; setStatus($("fgStatus"), msg || "Changed &mdash; click Apply focus group.", msg === "" ? "" : "warn"); }
+}
+$("fgAdd").onclick = async () => { await fgAddRow(); fgDirty(); };
+$("fgMatch").onchange = () => { fgDirty(); fgRender(); };
+$("fgApply").onclick = async () => {
+  const conds = fgRows.filter((r) => r.sel.size).map((r) => ({column: r.column,
+    items: r.items.filter((it) => r.sel.has(it.label)).map((it) => ({op: it.op, value: it.value, kind: it.kind}))}));
+  if (!conds.length) { setStatus($("fgStatus"), "Tick at least one value.", "warn"); return; }
+  $("fgApply").disabled = true; setStatus($("fgStatus"), "Building the focus group ...");
+  try {
+    const d = await api("/api/define-focus", {name: g1Name(), match: $("fgMatch").value, conditions: conds});
+    S.fgDef = d;
+    if (![...$("focusCol").options].some((o) => o.value === FOCUS_COL)) $("focusCol").add(new Option(FOCUS_COL, FOCUS_COL));
+    $("focusCol").value = FOCUS_COL;
+    const v = await api("/api/values", {column: FOCUS_COL});
+    focusItems = v.values; focusSel = new Set([d.name]);
+    renderChecklist($("focusVals"), focusItems, focusSel, focusChanged);
+    S.sets = {}; S.cur = ALL; S.scan = null; S.selected = new Map();
+    focusChanged();
+    S.fgApplied = true;
+    setStatus($("fgStatus"), `${fmt(d.n)} of ${fmt(d.total)} crashes (${(100 * d.n / d.total).toFixed(1)}%) are in "${esc(d.name)}".`, "ok");
+  } catch (err) { setStatus($("fgStatus"), err.message, "err"); }
+  $("fgApply").disabled = false;
+};
 
 /* ---------- Step 3 ---------- */
 /* Factor sets: S.sets[key] = {scan, selected}; key = ALL (all selected types together) or one crash type.
@@ -950,11 +1669,12 @@ async function cvCard(i, j) {
     card.querySelector(".x").onclick = () => card.classList.add("hidden");
   } catch (err) { card.innerHTML = `<button class="x">&times;</button><div class="status err">${esc(err.message)}</div>`; card.querySelector(".x").onclick = () => card.classList.add("hidden"); }
 }
-$("cvOpen").onclick = () => {
+function openCvDirect() {
   if (!S.scan) return;
-  if (!cmColumns().some((c) => cmPick(c).on)) { setStatus($("segRatesStatus"), "Tick 'matrix' for at least one column.", "warn"); return; }
+  if (!cmColumns().some((c) => cmPick(c).on)) { setStatus($("segRatesStatus"), "Tick 'Use' for at least one column.", "warn"); return; }
   $("cvOverlay").classList.remove("hidden"); cvRun();
-};
+}
+$("cvOpen").onclick = () => typeCheck("cv");
 $("cvClose").onclick = () => { $("cmCard").classList.add("hidden"); $("cvOverlay").classList.add("hidden"); if (S.scan) renderScan(); };
 $("cvRun").onclick = cvRun;
 $("cvMaxLev").onchange = cvRun;
@@ -980,7 +1700,7 @@ $("cvXlsx").onclick = async () => {
 function renderScreening() {
   const box = $("screenBox");
   const cm = S.cm && S.cmFor === S.cur ? S.cm : null, cv = S.cv && S.cvFor === S.cur ? S.cv : null;
-  if (!box || (!cm && !cv) || !S.scan) { if (box) box.classList.add("hidden"); return; }
+  if (!box || (!cm && !cv) || !S.scan) { $("screenCard").classList.add("hidden"); box.innerHTML = ""; S.screenRows = null; return; }
   const thrR = +$("cmThr").value || 0.7, thrV = +$("cvThr").value || 0.5;
   const cols = [];
   const add = (c) => { if (c && !c.startsWith("__") && !cols.includes(c)) cols.push(c); };
@@ -1001,7 +1721,7 @@ function renderScreening() {
     if (cv) {
       const i = cv.colof.indexOf(c), o = cv.outcome[0];
       if (i >= 0) {
-        r.v = cv.V[o][i]; r.p = cv.P[o][i]; r.kind = cv.kinds[i];
+        r.v = cv.V[o][i]; r.p = cv.P[o][i]; r.kind = colOrdered(c) ? "ordered" : "unordered";
         cv.colof.forEach((c2, j) => { if (j !== i && !c2.startsWith("__") && cv.V[i][j] != null && cv.V[i][j] >= thrV) r.ov.add(label(c2)); });
       }
     }
@@ -1009,10 +1729,20 @@ function renderScreening() {
     return r;
   }).sort((a, b) => b.score - a.score);
   const strength = (x) => x == null ? "" : x >= 0.5 ? "strong" : x >= 0.3 ? "moderate" : x >= 0.1 ? "weak" : "none";
-  let h = `<b>Screening results</b> <span class="status">${esc(setName(S.cur))} &middot; ${cm ? "Spearman" : ""}${cm && cv ? " + " : ""}${cv ? "Cram&eacute;r&rsquo;s V" : ""} &middot; strongest first</span>
-    <p class="hint" style="margin:4px 0 0">Use this to shortlist columns, then click <b>Column check</b> to pick the value(s) and tick them as factors.
-    <b>Ordered</b> columns get &rho; (trend with ${esc(setName(S.cur))} crashes / mi across segments); <b>unordered</b> columns get V (how much their categories differ in their share of ${esc(setName(S.cur))} crashes, no direction). Both are compared with ${esc(setName(S.cur))} only.</p>
-    <table class="scr"><thead><tr><th>Column</th><th>Spearman &rho;</th><th>Cram&eacute;r&rsquo;s V</th><th>p (V)</th><th>Overlaps with</th><th></th></tr></thead><tbody>`;
+  const g1 = esc(setName(S.cur)), meth = `${cm ? "Spearman" : ""}${cm && cv ? " + " : ""}${cv ? "Cram&eacute;r&rsquo;s V" : ""}`;
+  $("scrInfo").innerHTML = `${g1} &middot; ${meth} &middot; ${rows.length} columns, strongest first`;
+  $("scrSide").innerHTML = `<h4 style="margin:0 0 6px">How to use this page</h4>
+    <ol class="hint" style="margin:0 0 10px;padding-left:18px">
+      <li>Shortlist the columns with a meaningful &rho; or V (about 0.1 or more, p &lt; 0.05).</li>
+      <li>Where two columns overlap, keep one.</li>
+      <li>Click <b>Column check</b> to pick the value(s) and tick them as factors.</li>
+      <li>Optional: <b>Compare with binomial test</b> to see where the two methods agree.</li></ol>
+    <h4 style="margin:0 0 4px">Columns</h4>
+    <p class="hint" style="margin:0 0 4px"><b>Spearman &rho;</b> (ordered columns): trend with ${g1} crashes / mi across road segments. + = higher value, more crashes / mi.</p>
+    <p class="hint" style="margin:0 0 4px"><b>Cram&eacute;r&rsquo;s V</b> (unordered columns): how much the share of ${g1} crashes differs between the column&rsquo;s categories, per crash; no direction.</p>
+    <p class="hint" style="margin:0 0 4px"><b>Strength</b>: below 0.1 none, 0.1&ndash;0.3 weak, 0.3&ndash;0.5 moderate, 0.5+ strong.</p>
+    <p class="hint" style="margin:0"><b>Overlaps with</b>: other screened columns with |&rho;| &ge; ${thrR} or V &ge; ${thrV} &mdash; they mark mostly the same roads or crashes.</p>`;
+  let h = `<table class="scr"><thead><tr><th>Column</th><th>Spearman &rho;</th><th>Cram&eacute;r&rsquo;s V</th><th>p (V)</th><th>Overlaps with</th><th></th></tr></thead><tbody>`;
   rows.forEach((r) => {
     h += `<tr><td>${esc(label(r.c))}<span class="cm-tag ${r.c.startsWith("road:") ? "road" : "crash"}">${r.c.startsWith("road:") ? "road" : "crash"}</span>${r.kind ? `<span class="cm-tag" style="background:#eef0f3;color:#5b6470">${r.kind}</span>` : ""}</td>
       <td class="st" style="color:${r.rho == null ? "inherit" : r.rho > 0 ? "#b42318" : "#185fa5"}" title="${r.rhoAt ? "strongest value: " + esc(r.rhoAt) : ""}">${r.rho == null ? "&ndash;" : cmFmt(r.rho)}${r.rhoAt ? `<small style="display:block;font-weight:400;color:var(--muted)">${esc(r.rhoAt)}</small>` : ""}</td>
@@ -1021,15 +1751,26 @@ function renderScreening() {
       <td class="ov">${[...r.ov].slice(0, 4).map(esc).join(", ")}${r.ov.size > 4 ? ` +${r.ov.size - 4}` : ""}</td>
       <td><button class="link" data-scc="${esc(r.c)}">Column check &rsaquo;</button></td></tr>`;
   });
-  h += `</tbody></table>
-    <div class="actions" style="margin-top:8px"><button class="btn secondary" id="cpOpen">Compare with binomial test &rsaquo;</button>
-    <span class="status" style="margin:0">Runs the binomial test (Network / Tot Crash / Both) on every column above and shows where the two methods agree.</span></div>`;
+  h += `</tbody></table>`;
   box.innerHTML = h;
-  box.classList.remove("hidden");
   S.screenRows = rows;
   box.querySelectorAll("[data-scc]").forEach((b) => b.onclick = () => ccOpen(b.dataset.scc));
-  $("cpOpen").onclick = cpOpen;
+  const top = rows.slice(0, 3).map((r) => esc(label(r.c))).join(", ");
+  $("screenCard").innerHTML = `<b>Screening results</b><span class="status" style="margin:0">${g1} &middot; ${meth} &middot; ${rows.length} columns${top ? " &middot; strongest: " + top : ""}</span>
+    <span style="flex:1"></span><button class="btn" id="scrOpen">Open screening results &rsaquo;</button>`;
+  $("screenCard").classList.remove("hidden");
+  $("scrOpen").onclick = scrOpen;
 }
+function scrOpen() { if (S.screenRows) $("scrOverlay").classList.remove("hidden"); }
+$("scrClose").onclick = () => $("scrOverlay").classList.add("hidden");
+$("scrCm").onclick = () => $("cmOpen").click();
+$("scrCv").onclick = () => $("cvOpen").click();
+$("scrCp").onclick = () => cpOpen();
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("scrOverlay").classList.contains("hidden")) return;
+  if (["ccOverlay", "cpOverlay", "cmOverlay", "cvOverlay"].some((id) => !$(id).classList.contains("hidden")) || !$("cmCard").classList.contains("hidden") || !$("ctCard").classList.contains("hidden")) return;
+  $("scrClose").click();
+}, true);  // capture: decide before the matrix windows close themselves on the same key
 
 /* ---------- Spearman + Cramer's V vs the binomial test ---------- */
 function erfc(x) {  // Abramowitz & Stegun 7.1.26
@@ -1245,17 +1986,33 @@ function cmColor(v) {
 }
 const cmFmt = (v) => v == null ? "" : (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(2).replace(/^0/, "");
 /* ordered columns (numbers, ranges, yes/no, severity) go to Spearman; unordered text goes to Cramer's V */
-const ordMatch = (col) => { const f = $("ordFilter").value; return f === "all" || (f === "ordered") === !!col.ordered; };
+const ordMatch = (col) => { const f = $("ordFilter").value; return f === "all" || (f === "ordered") === colOrdered(col.column); };
+/* ordered / unordered: automatic (from the values and the column name), or switched by clicking the label */
 function colOrdered(c) {
+  if (S.ordOverride && c in S.ordOverride) return S.ordOverride[c];
   if (S.cmOrders && S.cmOrders[c] && S.cmOrders[c].length) return true;
   const col = S.scan && S.scan.columns.find((x) => x.column === c);
   return !!(col && col.ordered);
 }
 function ordTag(col) {
-  return col.ordered
-    ? `<span class="tag ord" title="Ordered (${esc(col.order_how || "")}) &rarr; used in Spearman">ordered</span>`
-    : `<span class="tag unord" title="Unordered text &rarr; used in Cramer's V">unordered</span>`;
+  const o = colOrdered(col.column), manual = S.ordOverride && col.column in S.ordOverride;
+  const why = manual ? "set by you" : (col.order_how || (o ? "" : "text categories"));
+  const tip = (o ? `Ordered (${why}) &rarr; used in Spearman.` : `Unordered (${why}) &rarr; used in Cramer's V.`)
+    + (col.rankable || o ? " Click to switch." : " Text without numbers can't be ranked.");
+  return `<span class="tag ${o ? "ord" : "unord"}" data-ordsw="${esc(col.column)}" title="${tip}" style="cursor:${col.rankable || o ? "pointer" : "default"}">${o ? "ordered" : "unordered"}${manual ? "*" : ""}</span>`;
 }
+document.addEventListener("click", (e) => {
+  const t = e.target.closest && e.target.closest("[data-ordsw]");
+  if (!t || !S.scan) return;
+  const c = t.dataset.ordsw, col = S.scan.columns.find((x) => x.column === c);
+  if (!col) return;
+  const now = colOrdered(c);
+  if (!now && !col.rankable) return;
+  if (!S.ordOverride) S.ordOverride = {};
+  if (!now === !!col.ordered) delete S.ordOverride[c]; else S.ordOverride[c] = !now;
+  e.stopPropagation();
+  renderScan();
+});
 function cmPayload() {
   return {focus: {column: S.focus.column, values: setTypes(S.cur)}, extra: S.extra,
     group1_name: setName(S.cur), min_len: +$("cmMinLen").value || 0,
@@ -1462,12 +2219,80 @@ function cmRender() {
     const o = Object.assign({}, S.cmOrders); delete o[b.dataset.unord]; S.cmOrders = o; cmRun();
   });
 }
-$("cmOpen").onclick = () => {
+function openCmDirect() {
   if (!S.scan) return;
   if (!cmColumns().length) { setStatus($("segRatesStatus"), "No columns are shown in the table.", "warn"); return; }
   $("cmOverlay").classList.remove("hidden");
   cmRun();
-};
+}
+$("cmOpen").onclick = () => typeCheck("cm");
+
+/* "Check column types": confirm ordered / unordered for the ticked columns before building a matrix */
+function typeCheck(which) {
+  if (!S.scan) return;
+  const cols = cmColumns().filter((c) => cmPick(c).on);
+  if (!cols.length) { setStatus($("segRatesStatus"), "Tick 'Use' for at least one column.", "warn"); return; }
+  if (S.skipTypeCheck) { (which === "cm" ? openCmDirect : openCvDirect)(); return; }
+  S.ctWhich = which;
+  renderTypeCheck();
+  $("ctCard").classList.remove("hidden");
+}
+function renderTypeCheck() {
+  const cols = cmColumns().filter((c) => cmPick(c).on).map((c) => S.scan.columns.find((x) => x.column === c)).filter(Boolean);
+  const nO = cols.filter((c) => colOrdered(c.column)).length, nU = cols.length - nO;
+  const why = (col) => {
+    if (S.ordOverride && col.column in S.ordOverride) return "set by you";
+    const h = col.order_how || "";
+    if (/coded/.test(h)) return "numbers, but the name looks like a code (class / type / code ...)";
+    if (h === "leading number") return "text that starts with a number";
+    if (h === "number") return "numbers";
+    if (h === "number ranges") return "number ranges";
+    if (/^1 = /.test(h)) return "two values (yes / no)";
+    if (/severity/i.test(h)) return "severity codes";
+    if (/^unordered/.test(h)) return "text categories" + h.replace(/^unordered/, "");
+    return h || "text categories";
+  };
+  let h = `<button class="x" id="ctX">&times;</button>
+    <h3 style="margin:0 0 4px">Check column types</h3>
+    <p class="hint" style="margin:0 0 8px"><b>Ordered</b> = the values have a real low-to-high scale (AADT, speed limit, lanes, age) &rarr; correlation matrix (Spearman).
+      <b>Unordered</b> = names or codes with no scale (lighting, road system, functional class codes) &rarr; Cram&eacute;r&rsquo;s V.
+      The type was guessed from the values and the column name &mdash; switch any that are wrong.</p>
+    <table class="cc" style="width:100%"><thead><tr><th class="l">Column</th><th class="l">Why</th><th>Type</th><th>Goes to</th></tr></thead><tbody>`;
+  cols.forEach((col) => {
+    const o = colOrdered(col.column), can = col.rankable || o, man = S.ordOverride && col.column in S.ordOverride;
+    h += `<tr><td class="l" style="text-align:left">${esc(col.label)}<span class="tag ${col.source}">${col.source}</span></td>
+      <td class="l" style="text-align:left;white-space:normal;color:var(--muted)">${esc(why(col))}</td>
+      <td style="white-space:nowrap">
+        <button class="btn ${o ? "" : "secondary"}" data-ctset="${esc(col.column)}" data-v="1" style="padding:2px 8px" ${can ? "" : "disabled title='Text without numbers cannot be ranked'"}>ordered</button>
+        <button class="btn ${o ? "secondary" : ""}" data-ctset="${esc(col.column)}" data-v="0" style="padding:2px 8px">unordered</button>
+        ${man ? `<button class="link" data-ctreset="${esc(col.column)}" title="Back to the automatic type">reset</button>` : ""}</td>
+      <td>${o ? "Spearman" : "Cram&eacute;r&rsquo;s V"}</td></tr>`;
+  });
+  h += `</tbody></table>
+    <div class="actions" style="margin-top:10px;align-items:center">
+      <label style="display:flex;gap:6px;font-weight:400;margin:0"><input type="checkbox" id="ctSkip"> don&rsquo;t ask again this session</label>
+      <span style="flex:1"></span>
+      <button class="btn secondary" id="ctCancel">Cancel</button>
+      <button class="btn ${S.ctWhich === "cm" ? "" : "secondary"}" id="ctCm" ${nO ? "" : "disabled"}>Build correlation matrix (${nO} ordered)</button>
+      <button class="btn ${S.ctWhich === "cv" ? "" : "secondary"}" id="ctCv" ${nU ? "" : "disabled"}>Build Cram&eacute;r&rsquo;s V (${nU} unordered)</button>
+    </div>`;
+  $("ctCard").innerHTML = h;
+  const close = () => $("ctCard").classList.add("hidden");
+  $("ctX").onclick = close; $("ctCancel").onclick = close;
+  $("ctCard").querySelectorAll("[data-ctset]").forEach((b) => b.onclick = () => {
+    const c = b.dataset.ctset, v = b.dataset.v === "1", col = S.scan.columns.find((x) => x.column === c);
+    if (!S.ordOverride) S.ordOverride = {};
+    if (v === !!col.ordered) delete S.ordOverride[c]; else S.ordOverride[c] = v;
+    renderTypeCheck(); renderScan();
+  });
+  $("ctCard").querySelectorAll("[data-ctreset]").forEach((b) => b.onclick = () => { delete S.ordOverride[b.dataset.ctreset]; renderTypeCheck(); renderScan(); });
+  const go = (fn) => { if ($("ctSkip").checked) S.skipTypeCheck = true; close(); fn(); };
+  $("ctCm").onclick = () => go(openCmDirect);
+  $("ctCv").onclick = () => go(openCvDirect);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("ctCard").classList.contains("hidden")) { $("ctCard").classList.add("hidden"); e.stopImmediatePropagation(); }
+}, true);
 $("cmClose").onclick = () => { $("cmCard").classList.add("hidden"); $("cmOverlay").classList.add("hidden"); if (S.scan) renderScan(); };
 const cmSetAll = (fn) => { const vis = $("viewMode").value !== "values" && S.visibleCols ? S.visibleCols : cmColumns(); vis.forEach((c) => { cmPick(c).on = fn(c); }); if (S.scan) renderScan(); };
 $("cmAllOn").onclick = () => cmSetAll(() => true);

@@ -936,7 +936,8 @@ def focus_columns() -> dict:
             hint = bool(re.search(r"collision|manner|crash.?type|first.?harm|event|type", c, re.I))
             out.append({"name": c, "n_unique": nun, "suggested": hint})
     out.sort(key=lambda d: (not d["suggested"], d["n_unique"]))
-    return {"columns": out}
+    every = [c for c in crash_columns(comb) if c != FOCUS_COL and comb[c].notna().any()]
+    return {"columns": out, "all": every}
 
 
 def column_values(column: str, flt: dict | None = None) -> dict:
@@ -951,9 +952,420 @@ def column_values(column: str, flt: dict | None = None) -> dict:
             "blank": int(s.isna().sum()), "total": int(keep.sum())}
 
 
+FOCUS_COL = "Focus group"
+
+
+def focus_value_groups(column: str) -> dict:
+    """The values a focus condition can pick for a column: text values as they are, numbers in the same
+    ranges as the factor table, ages in the standard age groups."""
+    need_state("combined")
+    comb = STATE["combined"]
+    if column not in comb.columns:
+        raise ValueError("Column not found.")
+    s = comb[column]
+    fm = np.zeros(len(comb), dtype=bool)
+    ctx = {"bcode": None, "nb": 0, "g2": None, "F2": 0}
+    conds, info = scan_column(column, s, fm, len(comb), 1, 0, 60, ctx)
+    if not conds:
+        raise ValueError(f"{column}: {info}")
+    items = [{"label": str(c["value"]), "op": c["op"], "value": c["value"], "kind": c.get("kind", "cat"), "n": int(c["n_all"]), "ord": c.get("ord", 0)}
+             for c in conds if c["op"] in ("eq", "rng", "age")]
+    grouped = any(i["op"] != "eq" for i in items)
+    items.sort(key=lambda x: (x["ord"], -x["n"]) if grouped else (-x["n"], x["label"]))
+    return {"column": column, "kind": info, "grouped": grouped, "items": items, "blank": int(s.isna().sum()), "total": len(s)}
+
+
+def define_focus(payload: dict) -> dict:
+    """Build a focus group from one or more conditions, e.g. 'motorcycle involved' = VEH1_TYPE, VEH2_TYPE or
+    VEH3_TYPE is Motorcycle, or 'young drivers' = DRV1_AGE in 16-20. Each condition is a column and the values
+    (or ranges / age groups) to match; conditions are combined with any (OR) or all (AND). The group is stored
+    as the crash column 'Focus group' (= the name, or 'Other'), so the rest of the tool uses it like any crash
+    type; the columns used to define it are left out of the factor scan (they would only echo the group)."""
+    need_state("combined")
+    comb = STATE["combined"]
+    conds = [c for c in (payload.get("conditions") or []) if c.get("column") and c.get("items")]
+    if not conds:
+        raise ValueError("Add at least one condition: a column and the values to match.")
+    name = (str(payload.get("name") or "").strip() or "Focus")[:60]
+    if name == "Other":
+        name = "Focus"
+    match_all = payload.get("match") == "all"
+    total = np.ones(len(comb), dtype=bool) if match_all else np.zeros(len(comb), dtype=bool)
+    parts = []
+    for c in conds:
+        col = c["column"]
+        if col not in comb.columns or col == FOCUS_COL:
+            raise ValueError(f"Column not found: {col}")
+        m = np.zeros(len(comb), dtype=bool)
+        for it in c["items"]:
+            m |= np.asarray(condition_mask(comb[col], {"column": col, "op": it.get("op", "eq"), "value": it.get("value"),
+                                                       "kind": it.get("kind") or "cat"}), dtype=bool)
+        parts.append({"column": col, "values": [str(it.get("value")) for it in c["items"]], "n": int(m.sum())})
+        total = (total & m) if match_all else (total | m)
+    n = int(total.sum())
+    if n == 0:
+        raise ValueError("No crash matches these conditions.")
+    comb[FOCUS_COL] = pd.array(np.where(total, name, "Other"), dtype="string")
+    STATE["focus_sources"] = sorted({c["column"] for c in conds})
+    STATE["focus_def"] = {"name": name, "match": "all" if match_all else "any", "parts": parts}
+    return {"column": FOCUS_COL, "name": name, "n": n, "total": len(comb), "parts": parts,
+            "match": "all" if match_all else "any"}
+
+
+# ----------------------------------------------------------------------------
+# Step 1: crash profile (FHWA / NHTSA emphasis areas)
+# ----------------------------------------------------------------------------
+
+# Data roles: which crash columns describe what. Auto-suggested from the column name and its values;
+# the user confirms or changes them on the page.
+PROFILE_ROLES = [
+    ("vehicle", "Vehicle / unit type", r"veh.*(type|body|kind)|vehicle.*type|unit.*type|body.?type|^mode$|road.?user"),
+    ("crash_type", "Crash type / event", r"crash.?ty|collision|manner|event|harm|accident.?type|^mhe|first.?harm|most.?harm"),
+    ("human", "Driver / human factor", r"human|contr|factor|cause|circum|behav|driver.*action|drv.*cond|driver.*cond|alcohol|drug|impair|distract|speeding|dui"),
+    ("restraint", "Restraint (belt / helmet)", r"belt|restrain|safety.?equip|occupant.?prot|helmet"),
+    ("age", "Driver age", r"(^|[^a-z])(drv|driver|dr|operator)?.{0,3}age($|[^a-z])|_age|age_"),
+    ("location", "Location / road character", r"intersec|junction|rd.?desc|road.?desc|relation|location|work.?zone|^wz|constr|const.?zone|rd_char|road.?char"),
+]
+# roles never take columns about the road surface, light or weather (they have their own meaning)
+ROLE_NAME_NOT = {"human": r"rd_|road|surf|light|weather|speed.?lim", "vehicle": r"crash|event|harm|collision|mhe|mvmt|move|helmet|cycpt|protect|dir",
+                 "crash_type": r"veh|unit|body"}
+# yes/no flag columns: (column name pattern, values that mean "in the group")
+GROUP_FLAGS = {"work_zone": (r"work.?zone|const.?zone|^wz|constr", r"^(yes|y|true|1)$|work"),
+               "unrestrained": (r"belt|restrain", r"^(no|n|false|0)$|none|not.?used|unbelted"),
+               "speeding": (r"speeding|excess.?speed|too.?fast", r"^(yes|y|true|1)$"),
+               "distracted": (r"distract|inattent", r"^(yes|y|true|1)$"),
+               "impaired": (r"alcohol|drug|impair|dui", r"^(yes|y|true|1)$|suspected|positive|alcohol|drug")}
+NEG = r"(^|[^a-z])(no|not|non|none|negative|unknown|n/a|na)([^a-z]|$)"
+# FHWA / NHTSA emphasis areas: (key, name, roles, include pattern on values, exclude pattern, age groups)
+PROFILE_GROUPS = [
+    ("lane_departure", "Roadway / lane departure", ["crash_type"],
+     r"run.?off|ran.?off|off.?road|overturn|roll.?over|fixed.?object|ditch|embankment|tree|pole|guard.?rail|barrier|"
+     r"culvert|fence|curb|head.?on|sideswipe.?opp|departure|wall|bridge|sign|boulder|rock", NEG, None),
+    ("intersection", "Intersections", ["location"], r"intersect|junction|roundabout|ramp.?term", NEG + r"|non.?inter|not.?at", None),
+    ("pedestrian", "Pedestrians", ["vehicle", "crash_type"], r"pedestrian|(^|[^a-z])ped([^a-z]|$)", NEG, None),
+    ("bicycle", "Bicyclists", ["vehicle", "crash_type"], r"bicycl|pedalcycl|pedal.?cycl|cyclist|\bbike", NEG + r"|motor", None),
+    ("motorcycle", "Motorcyclists", ["vehicle"], r"motorcycl|moped|motor.?scooter|motorbike", NEG, None),
+    ("impaired", "Impaired driving (alcohol / drugs)", ["human"], r"alcohol|drug|impair|dui|dwai|intox|marijuana|influence|drinking", NEG, None),
+    ("unrestrained", "Unrestrained occupants", ["restraint"], r"none|not.?used|no.?restraint|unbelted|not.?belted|improper|not.?worn",
+     r"unknown|n/a", None),
+    ("speeding", "Speeding", ["human"], r"speed|too.?fast|exceed", NEG + r"|limit", None),
+    ("distracted", "Distracted driving", ["human"], r"distract|inattent|phone|cell|text|preoccup|electronic|passenger.?distr", NEG, None),
+    ("young", "Young drivers (16-20)", ["age"], None, None, ["16-20"]),
+    ("older", "Older drivers (65+)", ["age"], None, None, ["65-74", "75+"]),
+    ("work_zone", "Work zones", ["location"], r"work.?zone|construction|maintenance|utility.?work", NEG, None),
+]
+SEV_FATAL = r"fatal|killed|\bk\b|\(k\)|^k$|^fat|^1$"
+SEV_SERIOUS = r"incapacitat|serious|\(a\)|^a$|\ba\b.*injur|^2$"
+SEV_NOT = r"non.?incap|not|possible|minor|no.?injur|property|pdo|^o$|\(o\)|\(b\)|\(c\)"
+
+
+def profile_source() -> pd.DataFrame:
+    """Crash table for the profile: works right after the crash upload (no roads or snapping needed)."""
+    if STATE.get("crashes") is None:
+        raise ValueError("Upload the crash file first.")
+    return STATE["crashes"]
+
+
+def _text_values(s: pd.Series, limit: int = 400) -> pd.Series:
+    return s.astype("string").str.strip().replace("", pd.NA).dropna().value_counts().head(limit)
+
+
+def profile_detect() -> dict:
+    df = profile_source()
+    cols = [c for c in df.columns if not str(c).startswith("__") and not str(c).startswith("road:") and c != FOCUS_COL]
+    info, vc_cache = [], {}
+    for c in cols:
+        s = df[c]
+        nun = int(s.nunique(dropna=True))
+        x = to_float(s)
+        numeric = bool(np.isfinite(x).mean() > 0.8) if len(s) else False
+        info.append({"name": c, "n_unique": nun, "blank": float(s.isna().mean()), "numeric": numeric,
+                     "age": bool(numeric and is_age_column(str(c)))})
+        if not numeric and 2 <= nun <= 400:
+            vc_cache[c] = _text_values(s)
+    # severity column: values look like KABCO / fatal / injury words
+    sev = None
+    for c, vc in vc_cache.items():
+        vals = [str(v) for v in vc.index]
+        nf = sum(bool(re.search(SEV_FATAL, v, re.I)) for v in vals)
+        if nf and (re.search(r"sever|injur|kabco|sev", str(c), re.I) or nf >= 1 and any(re.search(SEV_SERIOUS, v, re.I) for v in vals)):
+            score = (2 if re.search(r"sever|kabco", str(c), re.I) else 1, len(vals) <= 12)
+            if sev is None or score > sev[0]:
+                sev = (score, c)
+    severity = None
+    if sev:
+        c = sev[1]
+        vals = [{"value": str(k), "count": int(v)} for k, v in vc_cache[c].items()]
+        fat = [v["value"] for v in vals if re.search(SEV_FATAL, v["value"], re.I) and not re.search(r"non|not|possible", v["value"], re.I)]
+        ser = [v["value"] for v in vals if re.search(SEV_SERIOUS, v["value"], re.I) and not re.search(SEV_NOT, v["value"], re.I)]
+        severity = {"column": c, "fatal": fat, "ksi": sorted(set(fat + ser), key=lambda v: [x["value"] for x in vals].index(v))}
+    # date / year column
+    date_col = None
+    for c in cols:
+        if re.search(r"date|year|^yr|_yr", str(c), re.I):
+            yrs = profile_years(df[c])
+            ok = yrs[(yrs >= 1990) & (yrs <= 2100)]
+            if len(ok) > 0.5 * len(df) and len(np.unique(ok)) >= 2:
+                date_col = c
+                break
+    # roles
+    roles = {}
+    for key, _, pat in PROFILE_ROLES:
+        if key == "age":
+            roles[key] = [i["name"] for i in info if i["age"]][:6]
+            continue
+        nn = ROLE_NAME_NOT.get(key)
+        hits = [c for c in vc_cache if re.search(pat, str(c), re.I) and not (nn and re.search(nn, str(c), re.I))]
+        # value-based fallback: columns whose values contain a group's pattern for this role
+        gpats = [g[3] for g in PROFILE_GROUPS if key in g[2] and g[3]]
+        for c, vc in vc_cache.items():
+            if c in hits or c == (severity or {}).get("column"):
+                continue
+            vals = [str(v) for v in vc.index]
+            name_ok = {"vehicle": r"type|body|mode|user|kind", "crash_type": r"crash|event|harm|collision|mhe|accident"}.get(key)
+            if name_ok and re.search(name_ok, str(c), re.I) and not (nn and re.search(nn, str(c), re.I)) \
+                    and any(re.search(p, v, re.I) and not re.search(NEG, v, re.I) for p in gpats for v in vals):
+                hits.append(c)
+        roles[key] = hits[:8]
+    groups = profile_suggest(roles)
+    return {"n": int(len(df)), "columns": info, "severity": severity, "date_column": date_col,
+            "roles": roles, "role_names": {k: n for k, n, _ in PROFILE_ROLES}, "groups": groups}
+
+
+def profile_suggest(roles: dict) -> list:
+    """Suggested conditions for every default group from the role columns."""
+    df = profile_source()
+    out = []
+    for key, name, groles, inc, exc, ages in PROFILE_GROUPS:
+        conds, seen = [], set()
+        flag = GROUP_FLAGS.get(key)
+        for r in groles:
+            for c in roles.get(r) or []:
+                if c not in df.columns or c in seen:
+                    continue
+                seen.add(c)
+                if flag and re.search(flag[0], str(c), re.I) and not ages:
+                    vc = _text_values(df[c])
+                    vals = [str(v) for v in vc.index if re.search(flag[1], str(v).strip(), re.I) and not re.search(r"unknown", str(v), re.I)]
+                    if vals:
+                        conds.append({"column": c, "items": [{"label": v, "op": "eq", "value": v, "kind": "cat"} for v in vals]})
+                    continue
+                if ages:
+                    conds.append({"column": c, "items": [{"label": a, "op": "age", "value": a, "kind": "num"} for a in ages]})
+                    continue
+                vc = _text_values(df[c])
+                vals = [str(v) for v in vc.index if re.search(inc, str(v), re.I) and not (exc and re.search(exc, str(v), re.I))]
+                if vals:
+                    conds.append({"column": c, "items": [{"label": v, "op": "eq", "value": v, "kind": "cat"} for v in vals]})
+        out.append({"key": key, "name": name, "roles": groles, "match": "any", "conditions": conds, "found": bool(conds)})
+    return out
+
+
+def profile_years(s: pd.Series) -> np.ndarray:
+    x = to_float(s)
+    if np.isfinite(x).mean() > 0.8 and np.nanmedian(x) > 1900 and np.nanmax(x) < 2200:
+        return np.floor(x)
+    d = pd.to_datetime(s, errors="coerce")
+    return d.dt.year.to_numpy(dtype=float)
+
+
+def _group_mask(df: pd.DataFrame, g: dict) -> np.ndarray:
+    conds = [c for c in g.get("conditions") or [] if c.get("column") in df.columns and c.get("items")]
+    if not conds:
+        return np.zeros(len(df), dtype=bool)
+    match_all = g.get("match") == "all"
+    total = np.ones(len(df), dtype=bool) if match_all else np.zeros(len(df), dtype=bool)
+    for c in conds:
+        m = np.zeros(len(df), dtype=bool)
+        for it in c["items"]:
+            m |= np.asarray(condition_mask(df[c["column"]], {"column": c["column"], "op": it.get("op", "eq"),
+                                                              "value": it.get("value"), "kind": it.get("kind") or "cat"}), dtype=bool)
+        total = (total & m) if match_all else (total | m)
+    return total
+
+
+def crash_profile(payload: dict) -> dict:
+    """Emphasis-area profile. For each group g, with S = severe crashes (KSI or fatal) and N = all crashes:
+    share of severe = s_g / S; severity rate = s_g / n_g; severity ratio = (s_g / n_g) / (S / N);
+    severity p = P(X >= s_g), X ~ Binomial(n_g, S / N) (one-sided exact); trend = e^b - 1, b = least-squares
+    slope of ln(severe per year + 0.5) on year; overlaps among severe crashes: exact combination counts (UpSet),
+    pairwise counts and lift = P(A and B) / (P(A) P(B))."""
+    df = profile_source()
+    N = len(df)
+    sv = payload.get("severity") or {}
+    level = payload.get("level") or "ksi"
+    scol = sv.get("column")
+    vals = sv.get("fatal") if level == "fatal" else sv.get("ksi")
+    if not scol or scol not in df.columns or not vals:
+        raise ValueError("Choose the severity column and tick the KSI (and fatal) values.")
+    sev = apply_value_filter(df, {"column": scol, "values": vals})
+    S = int(sev.sum())
+    if S == 0:
+        raise ValueError("No crash matches the chosen severity values.")
+    base = S / N
+    th = {"large": 0.10, "ratio": 1.5, "alpha": 0.05, "growth": 0.05, "lift": 1.5, "min_n": 5}
+    th.update({k: float(v) for k, v in (payload.get("thresholds") or {}).items() if v not in (None, "")})
+    years = None
+    if payload.get("date_column") in df.columns:
+        y = profile_years(df[payload["date_column"]])
+        okm = np.isfinite(y) & (y >= 1990) & (y <= 2100)
+        if okm.sum() > 0.5 * N:
+            years = y
+            ylist = sorted({int(v) for v in y[okm]})
+    groups = [g for g in payload.get("groups") or [] if g.get("name")]
+    overall_trend, by_year_all = None, None
+    if years is not None:
+        by_year_all = [int(((years == yy) & sev).sum()) for yy in ylist]
+        if len(ylist) >= 3:
+            overall_trend = float(math.exp(np.polyfit(np.array(ylist, dtype=float), np.log(np.array(by_year_all, dtype=float) + 0.5), 1)[0]) - 1)
+    masks, rows = [], []
+    for g in groups:
+        m = _group_mask(df, g)
+        masks.append(m)
+        n_g, s_g = int(m.sum()), int((m & sev).sum())
+        rate = s_g / n_g if n_g else None
+        ratio = (rate / base) if (rate is not None and base) else None
+        p = binom_sf(s_g, n_g, base) if n_g else None
+        r = {"name": g["name"], "n": n_g, "s": s_g, "share_s": s_g / S, "share_n": n_g / N, "rate": rate, "ratio": ratio, "p": p,
+             "small": s_g < th["min_n"], "found": n_g > 0}
+        if years is not None and n_g:
+            yc = [int(((years == yy) & m & sev).sum()) for yy in ylist]
+            r["by_year"] = yc
+            if len(ylist) >= 3:
+                b = np.polyfit(np.array(ylist, dtype=float), np.log(np.array(yc, dtype=float) + 0.5), 1)[0]
+                r["trend"] = float(math.exp(b) - 1)
+        badges = []
+        if r["share_s"] >= th["large"]:
+            badges.append("Large")
+        if ratio is not None and ratio >= th["ratio"] and p is not None and p < th["alpha"]:
+            badges.append("Severe")
+        # growing faster than all severe crashes (so a growing total does not flag every group)
+        if r.get("trend") is not None and r["trend"] - (overall_trend or 0) >= th["growth"] and s_g >= th["min_n"]:
+            badges.append("Growing")
+        r["badges"] = badges
+        rows.append(r)
+    K = len(groups)
+    M = np.column_stack(masks) if K else np.zeros((N, 0), dtype=bool)
+    Ms = M[sev]
+    # pairwise overlaps among severe crashes
+    pair = []
+    for i in range(K):
+        for j in range(i + 1, K):
+            both = int((Ms[:, i] & Ms[:, j]).sum())
+            si, sj = rows[i]["s"], rows[j]["s"]
+            lift = (both * S) / (si * sj) if si and sj else None
+            combined = bool(lift is not None and lift >= th["lift"] and both >= th["min_n"])
+            pair.append({"a": i, "b": j, "n": both, "lift": lift, "combined": combined,
+                         "pct_a": both / si if si else None, "pct_b": both / sj if sj else None})
+            if combined:
+                for k in (i, j):
+                    if "Combined" not in rows[k]["badges"]:
+                        rows[k]["badges"].append("Combined")
+    # exact combinations (UpSet) among severe crashes
+    combos = []
+    if K:
+        w = (Ms.astype(np.int64) * (1 << np.arange(K, dtype=np.int64))).sum(axis=1)
+        u, cnt = np.unique(w, return_counts=True)
+        none = int(cnt[u == 0].sum()) if (u == 0).any() else 0
+        for code, c in sorted(zip(u.tolist(), cnt.tolist()), key=lambda t: -t[1]):
+            if code == 0:
+                continue
+            combos.append({"sets": [k for k in range(K) if code >> k & 1], "n": int(c)})
+    else:
+        none = S
+    # per group "only in this group" (severe crashes in no other selected group)
+    for k, r in enumerate(rows):
+        r["only"] = int((Ms[:, k] & (Ms.sum(axis=1) == 1)).sum()) if K else 0
+    return clean({"N": N, "S": S, "level": level, "base": base, "rows": rows, "pairs": pair, "combos": combos[:2000],
+                  "none": none, "years": ylist if years is not None else None, "thresholds": th,
+                  "overall_trend": overall_trend, "by_year_all": by_year_all})
+
+
+def export_profile_xlsx(payload: dict) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    d = crash_profile(payload)
+    lvl = "Fatal" if d["level"] == "fatal" else "KSI"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Emphasis areas"
+    fill = PatternFill("solid", fgColor="3F4E66")
+    head = lambda w: [setattr(c, "font", Font(bold=True, color="FFFFFF")) or setattr(c, "fill", fill) for c in w[w.max_row]]
+    ws.append([f"Crash profile - {lvl}: {d['S']:,} of {d['N']:,} crashes ({100 * d['base']:.1f}%)"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append([])
+    ws.append(["Group", "Crashes", f"{lvl} crashes", f"Share of {lvl}", "Share of crashes", f"{lvl} rate", "Severity ratio",
+               "p (severity)", "Trend / yr", f"Only in this group ({lvl})", "Badges"])
+    head(ws)
+    for r in d["rows"]:
+        ws.append([r["name"], r["n"], r["s"], r["share_s"], r["share_n"], r["rate"], r["ratio"], r["p"], r.get("trend"),
+                   r["only"], ", ".join(r["badges"]) + (" (small numbers)" if r["small"] else "")])
+        for ci, f in ((4, "0.0%"), (5, "0.0%"), (6, "0.0%"), (7, "0.00"), (8, "0.0000"), (9, "+0.0%;-0.0%")):
+            ws.cell(ws.max_row, ci).number_format = f
+    for i, wd in enumerate([34, 10, 10, 10, 10, 9, 10, 10, 10, 12, 30], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = wd
+    names = [r["name"] for r in d["rows"]]
+    if d["years"]:
+        ws = wb.create_sheet("By year")
+        ws.append(["Group"] + d["years"]); head(ws)
+        for r in d["rows"]:
+            ws.append([r["name"]] + (r.get("by_year") or []))
+        ws.column_dimensions["A"].width = 34
+    ws = wb.create_sheet("Combinations")
+    ws.append([f"Groups ({lvl} crashes, exact combination)", f"{lvl} crashes"]); head(ws)
+    for c in d["combos"]:
+        ws.append([" + ".join(names[k] for k in c["sets"]), c["n"]])
+    ws.append([f"In none of the groups", d["none"]])
+    ws.column_dimensions["A"].width = 70
+    ws = wb.create_sheet("Pairs")
+    ws.append(["Group A", "Group B", f"{lvl} crashes in both", "% of A", "% of B", "Lift", "Together more than chance"]); head(ws)
+    for p in d["pairs"]:
+        ws.append([names[p["a"]], names[p["b"]], p["n"], p["pct_a"], p["pct_b"], p["lift"], "yes" if p["combined"] else ""])
+        ws.cell(ws.max_row, 4).number_format = ws.cell(ws.max_row, 5).number_format = "0%"
+        ws.cell(ws.max_row, 6).number_format = "0.00"
+    for i, wd in enumerate([30, 30, 12, 8, 8, 8, 14], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = wd
+    ws = wb.create_sheet("Definitions")
+    ws.append(["Group", "Combine", "Column", "Values"]); head(ws)
+    for g in payload.get("groups") or []:
+        for c in g.get("conditions") or []:
+            ws.append([g.get("name"), g.get("match", "any"), c.get("column"), " / ".join(str(i.get("value")) for i in c.get("items") or [])])
+    sv = payload.get("severity") or {}
+    ws.append([])
+    ws.append(["Severity", lvl, sv.get("column"), " / ".join(map(str, (sv.get("fatal") if d["level"] == "fatal" else sv.get("ksi")) or []))])
+    ws.append(["Formulas", "", "", "share of severe = s/S; severity ratio = (s/n)/(S/N); p = one-sided exact binomial P(X>=s), "
+               "X~Bin(n, S/N); trend = e^b-1 (b = slope of ln(severe per year + 0.5)); lift = P(A and B)/(P(A)P(B))"])
+    for i, wd in enumerate([30, 10, 26, 80], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = wd
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def profile_values(column: str) -> dict:
+    """Values of a crash column for the group editor (text values, number ranges or age groups)."""
+    df = profile_source()
+    if column not in df.columns:
+        raise ValueError("Column not found.")
+    s = df[column]
+    fm = np.zeros(len(df), dtype=bool)
+    conds, info = scan_column(column, s, fm, len(df), 1, 0, 60, {"bcode": None, "nb": 0, "g2": None, "F2": 0})
+    if not conds:
+        raise ValueError(f"{column}: {info}")
+    items = [{"label": str(c["value"]), "op": c["op"], "value": c["value"], "kind": c.get("kind", "cat"), "n": int(c["n_all"]),
+              "ord": c.get("ord", 0)} for c in conds if c["op"] in ("eq", "rng", "age")]
+    grouped = any(i["op"] != "eq" for i in items)
+    items.sort(key=lambda x: (x["ord"], -x["n"]) if grouped else (-x["n"], x["label"]))
+    return {"column": column, "items": items, "blank": float(s.isna().mean())}
+
+
 # ----------------------------------------------------------------------------
 # Step 3: factor discovery
 # ----------------------------------------------------------------------------
+
+CODED_NAME = re.compile(r"(clas|type|code|cd$|_cd|sys|categ|status|kind|desc|class|fc$|func)", re.I)
+
 
 def scan_factors(payload: dict) -> dict:
     need_state("combined")
@@ -973,7 +1385,9 @@ def scan_factors(payload: dict) -> dict:
     N, F = len(u), int(fm.sum())
     if F == 0:
         raise ValueError("No focus crashes after filters.")
-    skip_cols = {fcol}
+    skip_cols = {fcol, FOCUS_COL}
+    if fcol == FOCUS_COL:  # columns that define the focus group would only echo it
+        skip_cols.update(STATE.get("focus_sources") or [])
     if extra and extra.get("column") and extra.get("values"):
         skip_cols.add(extra["column"])
 
@@ -999,6 +1413,8 @@ def scan_factors(payload: dict) -> dict:
         lengths = None
 
     results, skipped = [], []
+    if fcol == FOCUS_COL:
+        skipped += [{"column": pretty_col(c), "reason": "used to define the focus group"} for c in STATE.get("focus_sources") or []]
     for col in u.columns:
         if col.startswith("__") or col in skip_cols:
             continue
@@ -1041,9 +1457,15 @@ def scan_factors(payload: dict) -> dict:
         else:
             cc, how = _column_codes(col, u[col].dropna().head(20000).tolist(), None)
             ordered = cc is not None
+        rankable = ordered
+        # codes that are names stored as numbers (functional class 1-7, street class 10-60, type / system codes,
+        # "1 Interstate" ...) are categories, not a scale: unordered by default (the page can switch them back)
+        coded = ordered and (how == "leading number" or (how == "number" and CODED_NAME.search(col.split(":", 1)[-1])))
+        if coded:
+            ordered, how = False, f"coded categories ({how})"
         results.append({
             "column": col, "label": pretty_col(col), "source": "road" if col.startswith("road:") else "crash",
-            "ordered": ordered, "order_how": how,
+            "ordered": ordered, "order_how": how, "rankable": rankable,
             "kind": info, "best_excess": over[0]["excess"] if over else 0, "has_over": bool(over),
             "conditions": conds,
         })
@@ -2503,6 +2925,16 @@ REPORT_NOTES = [
 ]
 
 
+def focus_definition(payload: dict) -> str:
+    """Readable definition of the focus group (custom group from Step 2), or ''."""
+    fc = (payload.get("focus") or {}).get("column")
+    fd = STATE.get("focus_def")
+    if fc != FOCUS_COL or not fd:
+        return ""
+    join = " AND " if fd["match"] == "all" else " OR "
+    return f"{fd['name']} = " + join.join(f"{p['column']} = {' / '.join(p['values'])}" for p in fd["parts"])
+
+
 def _hrn_rule(h: dict) -> str:
     within = f", ranked within {pretty_col('road:' + h['within'])}" if h.get("within") else ", ranked over the whole network"
     if h.get("mode") == "score":
@@ -2617,7 +3049,8 @@ def export_report_xlsx(payload: dict) -> bytes:
     meta = payload.get("meta") or {}
     b = d["binom"]
     for k, v in [("Crash file", STATE.get("crash_name")), ("Road file", STATE.get("road_name")),
-                 ("Crash-type column", meta.get("focus_column")), ("Restricted to", meta.get("extra")),
+                 ("Crash-type column", meta.get("focus_column")), ("Focus group", focus_definition(payload)),
+                 ("Restricted to", meta.get("extra")),
                  ("Crashes analysed", d["N"]), ("Road segments", d["n_roads"]),
                  ("Network miles", None if d["network_miles"] is None else round(d["network_miles"], 1)),
                  ("Binomial test", f"alpha {b['alpha']}, min. crashes {b['min_n']}, min. ratio {b['min_ratio'] or 'none'}"),
@@ -2702,6 +3135,8 @@ def export_report_docx(payload: dict) -> bytes:
     doc.add_heading(title, level=1)
     meta = payload.get("meta") or {}
     sm = h["summary"]
+    if focus_definition(payload):
+        doc.add_paragraph("Focus group: " + focus_definition(payload) + ".")
     doc.add_paragraph(
         f"Crashes analysed: {d['N']:,}" + (f" ({meta.get('extra')})" if meta.get("extra") else "")
         + f". Road network: {d['n_roads']:,} segments"
@@ -2936,6 +3371,21 @@ class Handler(BaseHTTPRequestHandler):
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
                 elif url.path == "/api/score":
                     self.send_json(score_network(payload))
+                elif url.path == "/api/profile-detect":
+                    self.send_json(clean(profile_detect()))
+                elif url.path == "/api/profile-suggest":
+                    self.send_json(clean({"groups": profile_suggest(payload.get("roles") or {})}))
+                elif url.path == "/api/profile-values":
+                    self.send_json(clean(profile_values(payload.get("column"))))
+                elif url.path == "/api/profile":
+                    self.send_json(crash_profile(payload))
+                elif url.path == "/api/profile-xlsx":
+                    self._send(export_profile_xlsx(payload),
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                elif url.path == "/api/focus-groups":
+                    self.send_json(focus_value_groups(payload.get("column")))
+                elif url.path == "/api/define-focus":
+                    self.send_json(define_focus(payload))
                 elif url.path == "/api/basis":
                     # Based On (binomial test) of every selected factor, for the weights panel
                     d = report_data(payload)

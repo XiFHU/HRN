@@ -1,4 +1,4 @@
-# HRN Tool (simple)
+# HRN Tool 
 
     pip install -r requirements.txt
     python app.py          # opens http://127.0.0.1:8770
@@ -7,7 +7,21 @@ Keep `app.py` and `index.html` in the same folder. Leaflet and map tiles load fr
 
 1. **Data & map** - upload crash CSV/XLSX and road GeoJSON/GPKG/zipped SHP; choose lat/lon columns
    (and EPSG if coordinates are projected); crashes are snapped to the nearest road within the snap distance.
-2. **Crash type** - pick any crash column and the values to study, and give the group a name (e.g. Severe = K+A+B+C).
+   **Crash profile** (Step 1, crash file only - no roads needed): a quick screen of the FHWA / NHTSA emphasis areas
+   (roadway/lane departure, intersections, pedestrians, bicyclists, motorcyclists, impaired, unrestrained, speeding,
+   distracted, young 16-20 and older 65+ drivers, work zones) plus your own groups. Set the severity column (KSI and fatal
+   values, switch KSI / Fatal), the date column, and the columns for each data role (vehicle type, crash type, driver
+   factor, restraint, driver age, location); the tool suggests them from the names and values and suggests each group's
+   values. For each group: crashes, severe crashes, share of severe (s/S), severity rate (s/n), severity ratio
+   ((s/n)/(S/N)), one-sided exact binomial p, trend per year (e^b - 1 from ln(severe per year + 0.5)) with badges
+   Large / Severe / Growing / Combined. Overlaps: bubble chart (area-proportional Euler layout; numbers exact, areas
+   approximate), UpSet chart (exact combinations) and an overlap matrix (count, % and lift). *Use as focus group* fills
+   Step 2's custom focus group. Save / load the mapping as a .json file to reuse it with the next data file; Excel export.
+2. **Focus** - either *Crash type*: pick any crash column and the values to study, and give the group a name
+   (e.g. Severe = K+A+B+C); or *Custom focus group*: one or more conditions on any crash columns, combined with
+   OR / AND - text values, number ranges or the standard age groups (e.g. Motorcycle involved = VEH1_TYPE, VEH2_TYPE or
+   VEH3_TYPE is Motorcycle; Young driver = DRV1_AGE 16-20). "+ also check VEH2_TYPE, VEH3_TYPE" adds the matching
+   columns. The columns used to define the group are left out of the Step 3 scan; the reports state the definition.
    Optional: a second group shown only in the factor table (e.g. KSI = K+A), and a subset restriction.
 3. **Factors** - pick the crash type to work on: *All selected types together*, or one type at a time
    (e.g. Rear End, then Broadside). Each choice has its own scan and its own ticked factors.
