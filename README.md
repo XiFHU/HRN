@@ -13,21 +13,22 @@ Keep `app.py` and `index.html` in the same folder. Leaflet and map tiles load fr
    values, switch KSI / Fatal), the date column, and the columns for each data role (vehicle type, crash type, driver
    factor, restraint, driver age, location); the tool suggests them from the names and values and suggests each group's
    values. For each group: crashes, severe crashes, share of severe (s/S), severity rate (s/n), severity ratio
-   ((s/n)/(S/N)), one-sided exact binomial p, trend per year (e^b - 1 from ln(severe per year + 0.5)) with badges
-   Large / Severe / Growing / Combined. Overlaps: bubble chart (area-proportional Euler layout; numbers exact, areas
-   approximate), UpSet chart (exact combinations) and an overlap matrix (count, % and lift). *Use as focus group* fills
-   Step 2's custom focus group. Save / load the mapping as a .json file to reuse it with the next data file; Excel export.
+   ((s/n)/(S/N)), one-sided exact binomial p, trend per year (e^b - 1 from ln(severe per year + 0.5)) with flags
+   Large share / More severe / Rising / Often together (hover a flag for its meaning; Often together names the partner group). Overlaps: bubble chart (area-proportional Euler layout; numbers exact, areas
+   approximate), UpSet chart (exact combinations) and an overlap matrix (count, % and times more than chance = actual overlap / overlap expected if the groups were unrelated). *Use as focus group* fills
+   Step 2's custom focus group. Excel export.
 2. **Focus** - either *Crash type*: pick any crash column and the values to study, and give the group a name
    (e.g. Severe = K+A+B+C); or *Custom focus group*: one or more conditions on any crash columns, combined with
    OR / AND - text values, number ranges or the standard age groups (e.g. Motorcycle involved = VEH1_TYPE, VEH2_TYPE or
    VEH3_TYPE is Motorcycle; Young driver = DRV1_AGE 16-20). "+ also check VEH2_TYPE, VEH3_TYPE" adds the matching
    columns. The columns used to define the group are left out of the Step 3 scan; the reports state the definition.
    Optional: a second group shown only in the factor table (e.g. KSI = K+A), and a subset restriction.
-3. **Factors** - pick the crash type to work on: *All selected types together*, or one type at a time
-   (e.g. Rear End, then Broadside). Each choice has its own scan and its own ticked factors.
+3. **Factors** - *Focus to work on* repeats what was chosen in Step 2 (crash type values or the custom focus group
+   definition, second group and restriction, with a link back to Step 2). With several values, pick *All selected together*
+   or one value at a time (e.g. Rear End, then Broadside). Each choice has its own scan and its own ticked factors.
    The second group (e.g. KSI) is counted among the crashes being analysed (e.g. KSI rear-ends).
    Every crash column and road attribute is scanned and shown as a table:
-   Category | Factor | Crash Frequency (split by a column you pick, e.g. K / A / B / C / O) | Total #, % |
+   Category | Factor | Total #, % |
    group #, % of group, Prob. | second group #, %, Prob. Tick a row to use it as a factor.
    Conditions are `= value`, and for numbers the best `>= x` / `<= x`. Columns are ranked by *excess*
    (focus crashes above what the overall rate predicts).
@@ -51,6 +52,10 @@ Keep `app.py` and `index.html` in the same folder. Leaflet and map tiles load fr
 5. **Report** (end of Step 4) - Word and Excel: risk factor tables per crash type (Based On by the binomial test,
    weight, NF, pF, pN, pC, Max Score), the crash profile, the HRN summary (per group when ranked within a facility type)
    and the highest scoring segments; the Excel file lists every segment with its score, tier and rank.
+   Tick *Include the crash profile* to add the Step 1 crash profile: in Word a section with the emphasis-area table,
+   the bubble chart, the UpSet chart and the overlap matrix (landscape page); in Excel the "Profile - ..." sheets
+   (emphasis areas, overlap matrix, by year, combinations, pairs, definitions, charts - the chart pictures need Pillow).
+   The charts use the groups ticked for the chart in the crash profile.
 6. **Simple view (Step 3, default)** - *View: one row per column* shows each column once with Total, focus and KSI
    counts and the strongest value for each. Tick *Use* on the columns to screen (*0 = blank* when 0 means not recorded),
    click a column name or *Values ›* to see every value and tick factors. Switch to *one row per value* for the full table.
