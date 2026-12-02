@@ -294,7 +294,6 @@
       <details class="explain" open>
         <summary style="color:inherit;font-weight:600">How to read the table</summary>
         <div style="margin-top:6px">
-          <b>Crash frequency</b> &ndash; all crashes meeting the condition, split by the column you pick below (e.g. K / A / B / C / O).<br>
           <b>Total #, %</b> &ndash; all crashes meeting the condition, and their share of all crashes.<br>
           <b>Group #, %</b> &ndash; crashes of the group meeting the condition, and their share of the whole group.<br>
           <b>Crashes / mi</b> &ndash; focus crashes under the condition divided by road miles: for a road attribute, the miles of road that have it; for a crash attribute, the miles of the segments where those crashes happened (hover a cell for the miles). The All row is the network average.<br>
@@ -306,12 +305,12 @@
         </div>
       </details>
       <div class="analyze">
-        <label>Crash type to work on</label>
-        <p class="hint" style="margin:0 0 4px">Different crash types usually have different factors. Analyze each type on its own and pick its factors, or use one set of factors for all selected types. Each choice keeps its own ticks.</p>
+        <label>Focus to work on</label>
+        <div id="focusRecap" style="margin:0 0 6px;padding:6px 8px;background:#fff;border:1px solid var(--line);border-radius:6px;font-size:13px"></div>
+        <p class="hint" style="margin:0 0 4px" id="focusRecapHint"></p>
         <div class="set-tabs" id="setTabs"></div>
       </div>
       <div class="row">
-        <div><label>Crash frequency columns</label><select id="byCol"></select></div>
         <div><label>Min. crashes per condition</label><input type="number" id="minFocus" value="5" min="1"></div>
         <div><label>Max categories per column</label><input type="number" id="maxLevels" value="40" min="2"></div>
       </div>
@@ -355,9 +354,9 @@
         </div>
         <div class="status" id="fltNote"></div>
         <div class="actions" style="margin-top:4px">
-          <span><b>Use</b> boxes:</span>
-          <button class="link" id="cmAllOn">tick all shown</button><button class="link" id="cmAllOff">untick all</button>
-          <button class="link" id="cmRoadOn">road only (shown)</button>
+          <span><b>Use</b> boxes (none selected to start):</span>
+          <button class="link" id="cmAllOn">select all shown</button><button class="link" id="cmAllOff">unselect all</button>
+          <button class="link" id="cmRoadOn">select road only (shown)</button>
           <span class="status" style="margin:0"><span class="tag ord" style="margin:0">ordered</span> columns go to the correlation matrix (Spearman); <span class="tag unord" style="margin:0">unordered</span> columns go to Cram&eacute;r&rsquo;s V.</span>
         </div>
         <div class="actions" style="margin-top:6px">
@@ -401,7 +400,7 @@
         </select>
       </div>
 
-      <h3>Crash types</h3>
+      <h3>Focus</h3>
       <div class="checklist" id="typeChecks"></div>
 
       <h3>Weights</h3>
@@ -438,6 +437,10 @@
       <p class="hint" style="margin:0 0 4px">Risk factor tables per crash type (Based On, weight, NF, pF, pN, pC, Max Score), the crash profile, the high-risk network summary and the highest scoring segments.</p>
       <label>Report title</label>
       <input type="text" id="reportTitle" placeholder="e.g. Mountains – Risk Factors">
+      <label style="display:flex;gap:6px;font-weight:400;margin:6px 0 0;align-items:flex-start">
+        <input type="checkbox" id="repProfile" style="margin-top:3px" checked>
+        <span>Include the crash profile (Step 1): emphasis-area table, bubble chart, UpSet chart and overlap matrix
+          <span class="status" id="repProfileNote" style="margin:0;display:block"></span></span></label>
       <div class="actions">
         <button class="btn" id="repDocx">Download report (Word)</button>
         <button class="btn secondary" id="repXlsx">Download Excel</button>
@@ -475,8 +478,6 @@
     <span id="pfInfo" style="font-size:12.5px;color:#c9d6e2"></span>
     <span class="sp"></span>
     <label>Severity <select id="pfLevel" style="padding:3px 6px;border-radius:5px;border:0"><option value="ksi">KSI (fatal + serious)</option><option value="fatal">Fatal only</option></select></label>
-    <button class="btn secondary" id="pfSave" title="Save the column mapping and groups to a file, to reuse with the next data file">Save mapping</button>
-    <button class="btn secondary" id="pfLoadBtn">Load mapping</button><input type="file" id="pfLoad" accept=".json" class="hidden">
     <button class="btn secondary" id="pfXlsx">Download Excel</button>
     <button class="btn" id="pfClose">Close</button>
   </div>
@@ -578,7 +579,7 @@ const S = {
 /* Column dropdowns are always sorted A-Z (case-insensitive, numbers in natural order: VEH2 before VEH10).
    Placeholder options ("(none)", "whole network", blank) stay on top. Applies to every column list,
    including ones built later, through a MutationObserver. */
-const COLUMN_SELECTS = "#latCol, #lonCol, #focusCol, #g2Col, #extraCol, #byCol, #hrnWithin, #ccCol, #pfSevCol, #pfDate, [data-fgcol], [data-pfccol], [data-pfrole]";
+const COLUMN_SELECTS = "#latCol, #lonCol, #focusCol, #g2Col, #extraCol, #hrnWithin, #ccCol, #pfSevCol, #pfDate, [data-fgcol], [data-pfccol], [data-pfrole]";
 const colCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
 function sortColumnSelect(sel) {
   if (sel._sorting) return;
@@ -735,7 +736,7 @@ $("crashFile").onchange = async (e) => {
     if (d.latlon.projected_warning) $("crashCrs").value = "";
     setStatus($("crashStatus"), `${fmt(d.rows)} crashes, ${d.columns.length} columns${d.sheet ? " \u2014 read from " + d.sheet : ""}${d.merged ? `; ${fmt(d.merged)} spelling variants merged (e.g. CITY STREET = City Street)` : ""}`, "ok");
     invalidateFrom(2); $("to2").classList.add("hidden");
-    S.pf = null; $("pfLaunch").classList.remove("hidden");
+    S.pf = null; $("pfLaunch").classList.remove("hidden"); updateRepProfileNote();
   } catch (err) { S.crash = null; $("pfLaunch").classList.add("hidden"); setStatus($("crashStatus"), err.message, "err"); }
   updateBuildEnabled();
 };
@@ -799,11 +800,8 @@ async function loadFocusColumns() {
   $("extraVals").innerHTML = "";
   fillSelect($("g2Col"), names, null, true);
   $("g2Col").value = ""; $("g2Vals").innerHTML = ""; g2Items = []; g2Sel = new Set();
-  // "Crash frequency" breakdown: any column with a dozen values or fewer; guess the severity column
   const small = d.columns.filter((c) => c.n_unique <= 12).map((c) => c.name);
-  fillSelect($("byCol"), small, null, true);
   const sev = await findSeverityColumn(small);
-  $("byCol").value = sev ? sev.column : (small.find((n) => /kabco|sever|injur/i.test(n)) || "");
   // KSI (K + A) as the default second group, so the KSI columns show in the factor table
   if (sev && sev.ksi.length) {
     $("g2Col").value = sev.column;
@@ -879,10 +877,10 @@ function renderFocusSummary() {
     ? S.fgDef.parts.map((p) => `${esc(p.column)} = ${p.values.map(esc).join(" / ")}`).join(S.fgDef.match === "all" ? " <i>and</i> " : " <i>or</i> ") : null;
   $("focusSummary").innerHTML = focusSel.size
     ? (def ? `<b>${esc(g1Name())}</b> = ${def} &mdash; <b>${fmt(n)}</b> crashes before any optional restriction.`
-           : `<b>${esc(g1Name())}</b> = <b>${[...focusSel].map(esc).join(", ")}</b> &mdash; about <b>${fmt(n)}</b> matched crashes before any optional restriction.`)
+           : `<b>${esc(g1Name())}</b> = ${esc(S.focus.column || "")}: <b>${[...focusSel].map(esc).join(", ")}</b> &mdash; about <b>${fmt(n)}</b> matched crashes before any optional restriction.`)
       + (S.group2 ? `<br>Second group <b>${esc(g2Name())}</b> = ${esc(S.group2.column)}: ${S.group2.values.map(esc).join(", ")}` : "")
       + (S.extra ? "<br>Restricted to " + esc(S.extra.column) + ": " + S.extra.values.map(esc).join(", ") : "")
-    : "Tick at least one crash type.";
+    : "Tick at least one value.";
 }
 $("focusCol").onchange = loadFocusValues;
 $("extraCol").onchange = loadExtraValues;
@@ -900,14 +898,21 @@ $("pfOpenBtn").onclick = pfOpen;
 async function pfOpen() {
   $("pfOverlay").classList.remove("hidden");
   if (S.pf && S.pf.det) { pfRenderSide(); if (S.pf.res) pfRenderMain(); return; }
-  $("pfMain").innerHTML = '<div class="status">Reading the crash file and suggesting columns ...</div>'; $("pfSide").innerHTML = "";
-  try {
+  try { await pfEnsure(); } catch (err) { $("pfMain").innerHTML = `<div class="status err">${esc(err.message)}</div>`; }
+}
+/* make sure a profile exists: detect the columns and run it with the suggested FHWA / NHTSA groups if the
+   crash profile was never opened for this crash file (used by the Step 4 report too) */
+async function pfEnsure() {
+  if (!S.pf || !S.pf.det) {
+    $("pfMain").innerHTML = '<div class="status">Reading the crash file and suggesting columns ...</div>'; $("pfSide").innerHTML = "";
     const det = await api("/api/profile-detect", {});
     S.pf = {det, severity: det.severity || {column: "", ksi: [], fatal: []}, date_column: det.date_column || "",
       roles: det.roles, groups: det.groups.map((g) => ({...g, on: g.found})), res: null, chart: null, view: "bubble", vals: {}};
     if (S.pf.severity.column) await pfLoadVals(S.pf.severity.column);
-    pfRenderSide(); pfRun();
-  } catch (err) { $("pfMain").innerHTML = `<div class="status err">${esc(err.message)}</div>`; }
+    pfRenderSide();
+  }
+  if (!S.pf.res) await pfRun();
+  return S.pf.res;
 }
 $("pfClose").onclick = () => $("pfOverlay").classList.add("hidden");
 document.addEventListener("keydown", (e) => {
@@ -935,6 +940,7 @@ async function pfRun() {
   try {
     const d = await api("/api/profile", pl);
     S.pf.res = d; S.pf.resGroups = pl.groups;
+    updateRepProfileNote();
     if (!S.pf.chart || [...S.pf.chart].some((i) => i >= d.rows.length)) {
       S.pf.chart = new Set(d.rows.map((r, i) => [r.s, i]).filter((x) => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]));
     }
@@ -973,11 +979,9 @@ function pfRenderSide() {
       ${g.edit ? pfEditorHtml(gi) : ""}</div>`;
   });
   h += `<div class="actions"><button class="link" id="pfAdd">+ add your own group</button></div>
-    <h4 style="margin:12px 0 4px">Badges</h4>
-    <p class="hint" style="margin:0"><span class="pf-badge pf-b-Large">Large</span> share of severe &ge; 10% &middot;
-      <span class="pf-badge pf-b-Severe">Severe</span> severity ratio &ge; 1.5 and p &lt; 0.05 &middot;
-      <span class="pf-badge pf-b-Growing">Growing</span> trend at least 5 points/yr above all severe crashes &middot;
-      <span class="pf-badge pf-b-Combined">Combined</span> overlaps another group 1.5&times; more than chance (&ge; 5 crashes). Grey = fewer than 5 severe crashes.</p>`;
+    <h4 style="margin:12px 0 4px">What the flags mean</h4>
+    <p class="hint" style="margin:0;line-height:1.7">${Object.keys(PF_BADGE).map((b) => `<span class="pf-badge pf-b-${b}">${PF_BADGE[b][0]}</span> ${PF_BADGE[b][1]}`).join("<br>")}
+      <br>Grey rows have fewer than 5 severe crashes, so treat them with care. Hover any flag for its meaning.</p>`;
   $("pfSide").innerHTML = h;
   $("pfSevCol").onchange = async () => { sv.column = $("pfSevCol").value; sv.ksi = []; sv.fatal = []; await pfLoadVals(sv.column); pfRenderSide(); };
   $("pfSide").querySelectorAll("[data-pfsev]").forEach((cb) => cb.onchange = () => {
@@ -1045,6 +1049,28 @@ function pfSpark(vals) {
   const pts = vals.map((v, i) => `${(i * w / (vals.length - 1)).toFixed(1)},${(h - 2 - v / mx * (h - 4)).toFixed(1)}`).join(" ");
   return `<svg width="${w}" height="${h}" style="vertical-align:middle"><polyline points="${pts}" fill="none" stroke="#4e79a7" stroke-width="1.6"/></svg>`;
 }
+const PF_BADGE = {
+  Large: ["Large share", "At least 10% of all severe crashes are in this group: a big part of the problem."],
+  Severe: ["More severe", "Crashes in this group end in death or serious injury at least 1.5 times as often as the average crash, and the difference is unlikely to be chance (p < 0.05)."],
+  Growing: ["Rising", "Severe crashes in this group are growing at least 5 percentage points a year faster than all severe crashes."],
+  Combined: ["Often together", "This group shares at least 5 severe crashes with another group, 1.5 or more times as many as you'd expect if the two were unrelated. Worth treating together."],
+};
+function pfCellTip(d, i, j, p, pc, lv) {
+  const A = d.rows[i], B = d.rows[j], exp = A.s && B.s ? A.s * B.s / d.S : null;
+  let t = `${A.name} and ${B.name}: ${fmt(p.n)} ${lv} crashes in both (${pfPct(pc, 0)} of ${A.name}).`;
+  if (exp != null && p.lift != null)
+    t += ` If the two were unrelated you'd expect about ${fmt(Math.round(exp))}, so this is ${p.lift.toFixed(1)} times ${p.lift >= 1 ? "more than" : "as many as"} chance`
+      + (p.lift >= 1.5 && p.n >= 5 ? ": they often happen together." : p.lift < 0.8 ? ": they tend not to happen together." : ": about what chance would give.");
+  return t;
+}
+function pfBadge(b, r) {
+  const [lab, tip] = PF_BADGE[b] || [b, ""];
+  const w = b === "Combined" && r && r.together_with && r.together_with.length ? r.together_with : null;
+  return `<span class="pf-badge pf-b-${b}" title="${esc(tip + (w ? " Here: with " + w.join(", ") + "." : ""))}" style="cursor:help">${lab}${w ? ` <span style="font-weight:400">with ${w.map(esc).join(", ")}</span>` : ""}</span>`;
+}
+function pfBadgeText(r) {
+  return r.badges.map((b) => (PF_BADGE[b] || [b])[0] + (b === "Combined" && r.together_with ? " (with " + r.together_with.join(", ") + ")" : "")).join(", ");
+}
 function pfRenderMain() {
   const d = S.pf.res, lv = d.level === "fatal" ? "Fatal" : "KSI";
   $("pfInfo").textContent = `${lv}: ${fmt(d.S)} of ${fmt(d.N)} crashes (${pfPct(d.base)})` + (d.years ? ` · ${d.years[0]}–${d.years[d.years.length - 1]}` : "");
@@ -1054,7 +1080,7 @@ function pfRenderMain() {
     <table class="cc" style="width:100%"><thead><tr><th class="l">Group</th><th>Crashes</th><th>${lv}</th><th class="l" style="min-width:120px">Share of ${lv}</th>
       <th title="${lv} crashes / crashes in the group">${lv} rate</th><th title="(group ${lv} rate) / (overall ${lv} rate ${pfPct(d.base)})">Severity ratio</th><th>p</th>
       <th title="Average change per year in ${lv} crashes (all ${lv}: ${d.overall_trend == null ? "-" : (d.overall_trend >= 0 ? "+" : "") + pfPct(d.overall_trend, 0)})">Trend / yr</th>
-      <th class="l">Badges</th><th></th></tr></thead><tbody>`;
+      <th class="l" title="Hover a flag to see what it means">Flags</th><th></th></tr></thead><tbody>`;
   order.forEach((i) => {
     const r = d.rows[i], grey = r.small ? ' style="color:var(--muted)"' : "";
     h += `<tr${grey}><td class="l" style="text-align:left">${esc(r.name)}${r.small ? ' <span class="status" style="margin:0">(small numbers)</span>' : ""}</td>
@@ -1062,7 +1088,7 @@ function pfRenderMain() {
       <td class="l" style="text-align:left"><span style="display:inline-block;height:9px;width:${Math.max(1, 90 * r.share_s)}px;background:#4e79a7;border-radius:2px;vertical-align:middle"></span> ${pfPct(r.share_s)}</td>
       <td>${pfPct(r.rate)}</td><td style="font-weight:600;color:${r.ratio >= 1.5 ? "#9b2c20" : "inherit"}">${r.ratio == null ? "" : r.ratio.toFixed(2) + "&times;"}</td><td>${pFmt(r.p)}</td>
       <td>${r.trend == null ? "&ndash;" : `${pfSpark(r.by_year)} ${(r.trend >= 0 ? "+" : "") + pfPct(r.trend, 0)}`}</td>
-      <td class="l" style="text-align:left">${r.badges.map((b) => `<span class="pf-badge pf-b-${b}">${b}</span>`).join("")}</td>
+      <td class="l" style="text-align:left">${r.badges.map((b) => pfBadge(b, r)).join("")}</td>
       <td><button class="link" data-pfuse="${i}" title="Open Step 2 with this group as a custom focus group">Use as focus group &rsaquo;</button></td></tr>`;
   });
   h += `</tbody></table>
@@ -1070,7 +1096,8 @@ function pfRenderMain() {
     <div class="actions" style="margin:0 0 6px;gap:8px;align-items:center">
       <span class="pf-tabs"><button data-pfview="bubble" class="${S.pf.view === "bubble" ? "on" : ""}">Bubbles</button>
         <button data-pfview="upset" class="${S.pf.view === "upset" ? "on" : ""}">UpSet</button></span>
-      <span class="status" style="margin:0">Groups in the chart (best 4&ndash;8):</span>
+      <span class="status" style="margin:0;white-space:normal" title="Only the chart and its picture in the report use these ticks. The table and the overlap matrix always show every group.">Groups shown in the chart: the 4 with the most ${lv} crashes are ticked to start. Tick or untick any group (4&ndash;8 is easiest to read).
+        <button class="link" data-pfpick="top">4 largest</button> &middot; <button class="link" data-pfpick="all">all</button> &middot; <button class="link" data-pfpick="none">none</button></span>
       ${d.rows.map((r, i) => r.s ? `<label style="display:inline-flex;gap:4px;margin:0;font-weight:400"><input type="checkbox" data-pfchart="${i}" ${S.pf.chart.has(i) ? "checked" : ""}>${esc(r.name)}</label>` : "").join("")}
       <span style="flex:1"></span><button class="link" id="pfSvg">SVG</button><button class="link" id="pfPng">PNG</button></div>
     ${S.pf.view === "bubble" ? `<div class="actions" style="margin:0 0 6px;gap:8px;align-items:center">
@@ -1081,11 +1108,19 @@ function pfRenderMain() {
         ${d.rows.map((r, i) => r.s ? `<option value="${i}" ${i === pfCentre() ? "selected" : ""}>${esc(r.name)}</option>` : "").join("")}</select></label>` : ""}</div>` : ""}
     <div id="pfChart" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px"></div>
     <h3 style="margin:16px 0 6px">Overlap matrix</h3>
-    <p class="hint" style="margin:0 0 4px">${lv} crashes in both groups &middot; % of the row group &middot; lift (P(A and B) / (P(A) P(B)); &gt; 1 = together more than chance). Purple = Combined.</p>
+    <p class="hint" style="margin:0 0 4px">Each cell: <b>${lv} crashes in both groups</b>, then the % of the row group, then <b>times more than chance</b>:
+      how many times more often the two happen together than you'd expect if they were unrelated
+      (1.0&times; = just chance &middot; 2.0&times; = twice as often &middot; under 1 = less often than chance).
+      <span style="background:#e9ddf5;padding:0 4px;border-radius:3px">Purple</span> = Often together (1.5&times; or more, at least 5 crashes). Hover a cell for the full sentence.</p>
     <div id="pfMatrix" style="overflow:auto"></div>`;
   $("pfMain").innerHTML = h;
   $("pfMain").querySelectorAll("[data-pfuse]").forEach((b) => b.onclick = () => pfUseAsFocus(+b.dataset.pfuse));
   $("pfMain").querySelectorAll("[data-pfview]").forEach((b) => b.onclick = () => { S.pf.view = b.dataset.pfview; pfRenderMain(); });
+  $("pfMain").querySelectorAll("[data-pfpick]").forEach((b) => b.onclick = () => {
+    const live = d.rows.map((r, i) => [r.s, i]).filter((x) => x[0] > 0).sort((x, y) => y[0] - x[0]);
+    S.pf.chart = new Set(b.dataset.pfpick === "none" ? [] : (b.dataset.pfpick === "top" ? live.slice(0, 4) : live).map((x) => x[1]));
+    pfRenderMain();
+  });
   $("pfMain").querySelectorAll("[data-pfchart]").forEach((cb) => cb.onchange = () => { cb.checked ? S.pf.chart.add(+cb.dataset.pfchart) : S.pf.chart.delete(+cb.dataset.pfchart); pfDrawChart(); });
   $("pfSvg").onclick = () => pfExportChart("svg"); $("pfPng").onclick = () => pfExportChart("png");
   if ($("pfBubMode")) $("pfBubMode").onchange = () => { S.pf.bubMode = $("pfBubMode").value; pfRenderMain(); };
@@ -1093,7 +1128,7 @@ function pfRenderMain() {
   pfDrawChart(); pfDrawMatrix();
 }
 function pfDrawMatrix() {
-  const d = S.pf.res, idx = d.rows.map((r, i) => i).filter((i) => d.rows[i].s > 0);
+  const d = S.pf.res, lv = d.level === "fatal" ? "Fatal" : "KSI", idx = d.rows.map((r, i) => i).filter((i) => d.rows[i].s > 0);
   const pair = (a, b) => d.pairs.find((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a));
   let h = `<table class="cc"><thead><tr><th></th>${idx.map((j) => `<th title="${esc(d.rows[j].name)}" style="max-width:90px;white-space:normal;font-size:11px">${esc(d.rows[j].name)}</th>`).join("")}</tr></thead><tbody>`;
   idx.forEach((i) => {
@@ -1101,7 +1136,7 @@ function pfDrawMatrix() {
       if (i === j) return `<td style="background:#eef1f4">${fmt(d.rows[i].s)}</td>`;
       const p = pair(i, j); if (!p || !p.n) return "<td>&middot;</td>";
       const pc = p.a === i ? p.pct_a : p.pct_b, bg = p.combined ? "#e9ddf5" : p.lift >= 1 ? "#f6f2fb" : "#fff";
-      return `<td style="background:${bg}" title="${esc(d.rows[i].name)} and ${esc(d.rows[j].name)}: ${p.n} crashes, ${pfPct(pc, 0)} of ${esc(d.rows[i].name)}, lift ${p.lift == null ? "-" : p.lift.toFixed(2)}">
+      return `<td style="background:${bg}" title="${esc(pfCellTip(d, i, j, p, pc, lv))}">
         <b>${fmt(p.n)}</b><br><small>${pfPct(pc, 0)} &middot; ${p.lift == null ? "" : p.lift.toFixed(1) + "&times;"}</small></td>`;
     }).join("") + "</tr>";
   });
@@ -1233,7 +1268,7 @@ function pfBindHover(sel, inter) {
     const r = d.rows[sel[k]], ov = sel.map((gj, m) => ({m, n: inter[k][m]})).filter((o) => o.m !== k && o.n > 0).sort((a, b) => b.n - a.n);
     return `<b>${esc(r.name)}</b><br>${fmt(r.s)} ${lv} crashes &middot; ${pfPct(r.share_s)} of all ${lv}<br>${fmt(r.n)} crashes in the group &middot; ${lv} rate ${pfPct(r.rate)}`
       + (r.ratio != null ? ` &middot; ${r.ratio.toFixed(2)}&times; the average` : "")
-      + (r.badges.length ? `<br>${r.badges.join(", ")}` : "")
+      + (r.badges.length ? `<br>${esc(pfBadgeText(r))}` : "")
       + (ov.length ? `<br><span style="color:#c9d6e2">Also in:</span><br>` + ov.map((o) => `&nbsp;&nbsp;${esc(d.rows[sel[o.m]].name)}: <b>${fmt(o.n)}</b> (${Math.round(100 * o.n / r.s)}%)`).join("<br>") : "")
       + `<br><span style="color:#c9d6e2">In none of the other chosen groups: ${fmt(r.only)}</span>`;
   };
@@ -1347,15 +1382,47 @@ function pfDrawUpset(sel) {
   $("pfChart").innerHTML = `<svg id="pfSvgEl" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:Inter,Arial,sans-serif">${s}</svg>
     <div class="status" style="margin:2px 0 0">Each bar = ${d.level === "fatal" ? "fatal" : "KSI"} crashes in exactly that combination of the chosen groups (dots). Left bars = group totals.</div>`;
 }
-function pfExportChart(kind) {
+async function pfExportChart(kind) {
   const el = $("pfSvgEl"); if (!el) return;
-  const xml = new XMLSerializer().serializeToString(el), name = "crash_profile_" + S.pf.view;
-  if (kind === "svg") { download(name + ".svg", xml, "image/svg+xml"); return; }
-  const vb = el.viewBox.baseVal, img = new Image(), cv = document.createElement("canvas");
-  cv.width = vb.width * 2; cv.height = vb.height * 2;
-  img.onload = () => { const c = cv.getContext("2d"); c.scale(2, 2); c.drawImage(img, 0, 0);
-    cv.toBlob((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = name + ".png"; a.click(); }); };
-  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+  const name = "crash_profile_" + S.pf.view;
+  if (kind === "svg") { download(name + ".svg", fixedSvgXml(el), "image/svg+xml"); return; }
+  const url = await svgToPng(el); if (!url) return;
+  const a = document.createElement("a"); a.href = url; a.download = name + ".png"; a.click();
+}
+/* both overlap charts as PNG pictures (for the Step 4 report), drawn with the groups ticked for the chart */
+/* a copy of the chart with a fixed pixel size (the page shows it at width 100%, which a picture can't use) */
+function fixedSvgXml(svgEl) {
+  const vb = svgEl.viewBox.baseVal, cl = svgEl.cloneNode(true);
+  cl.setAttribute("width", vb.width); cl.setAttribute("height", vb.height); cl.removeAttribute("style");
+  cl.setAttribute("style", "font-family:Inter,Arial,sans-serif");
+  cl.querySelectorAll(".pf-bub").forEach((b) => { b.setAttribute("fill-opacity", "0.40"); b.setAttribute("stroke-opacity", "1"); });
+  return new XMLSerializer().serializeToString(cl);
+}
+function svgToPng(svgEl) {
+  return new Promise((resolve) => {
+    const xml = fixedSvgXml(svgEl), vb = svgEl.viewBox.baseVal;
+    const img = new Image(), cv = document.createElement("canvas");
+    cv.width = vb.width * 2; cv.height = vb.height * 2;
+    img.onload = () => { const c = cv.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, cv.width, cv.height); c.scale(2, 2); c.drawImage(img, 0, 0, vb.width, vb.height); resolve(cv.toDataURL("image/png")); };
+    img.onerror = () => resolve(null);
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+  });
+}
+async function pfChartImages() {
+  if (!S.pf || !S.pf.res || !$("pfChart")) return {};
+  const keep = S.pf.view, out = {};
+  for (const v of ["bubble", "upset"]) {
+    S.pf.view = v; pfDrawChart();
+    const el = $("pfSvgEl"); if (el) out[v] = await svgToPng(el);
+  }
+  S.pf.view = keep; pfDrawChart();
+  return out;
+}
+function updateRepProfileNote() {
+  const ok = !!(S.pf && S.pf.res);
+  $("repProfileNote").textContent = ok
+    ? `Uses the crash profile as it is now (${S.pf.res.level === "fatal" ? "Fatal" : "KSI"}, ${S.pf.res.rows.length} groups; charts show the groups ticked for the chart).`
+    : "The crash profile hasn't been opened for this crash file, so the default FHWA / NHTSA groups and KSI will be used. Open it in Step 1 to change them.";
 }
 $("pfXlsx").onclick = async () => {
   try {
@@ -1363,27 +1430,6 @@ $("pfXlsx").onclick = async () => {
     if (!res.ok) { let m = res.statusText; try { m = (await res.json()).error || m; } catch (e) { /* not JSON */ } throw new Error(m); }
     const a = document.createElement("a"); a.href = URL.createObjectURL(await res.blob()); a.download = "crash_profile.xlsx"; a.click();
   } catch (err) { $("pfInfo").textContent = "Download failed: " + err.message; }
-};
-$("pfSave").onclick = () => {
-  if (!S.pf) return;
-  const P = S.pf, out = {hrn_profile_mapping: 1, severity: P.severity, date_column: P.date_column, roles: P.roles,
-    groups: P.groups.map((g) => ({key: g.key, name: g.name, match: g.match, on: g.on, conditions: g.conditions}))};
-  download("hrn_profile_mapping.json", JSON.stringify(out, null, 1), "application/json");
-};
-$("pfLoadBtn").onclick = () => $("pfLoad").click();
-$("pfLoad").onchange = async (e) => {
-  const f = e.target.files[0]; if (!f || !S.pf) return;
-  try {
-    const m = JSON.parse(await f.text()), cols = new Set(pfCols()), have = (c) => cols.has(c);
-    if (m.severity && have(m.severity.column)) { S.pf.severity = m.severity; await pfLoadVals(m.severity.column); }
-    if (m.date_column && have(m.date_column)) S.pf.date_column = m.date_column;
-    if (m.roles) Object.keys(m.roles).forEach((k) => { S.pf.roles[k] = (m.roles[k] || []).filter(have); });
-    if (m.groups) S.pf.groups = m.groups.map((g) => ({...g, conditions: (g.conditions || []).filter((c) => have(c.column))}));
-    const missing = (m.groups || []).flatMap((g) => (g.conditions || []).map((c) => c.column)).filter((c) => !have(c));
-    pfRenderSide(); pfRun();
-    $("pfInfo").textContent = missing.length ? `Loaded. Not in this file: ${[...new Set(missing)].join(", ")}` : "Mapping loaded.";
-  } catch (err) { $("pfInfo").textContent = "Could not read the mapping: " + err.message; }
-  e.target.value = "";
 };
 function pfUseAsFocus(i) {
   const g = S.pf.resGroups[i]; if (!g) return;
@@ -1514,12 +1560,20 @@ function switchSet(key) {
   else { $("scanOut").classList.add("hidden"); runScan(); }
 }
 function renderSetTabs() {
+  // what was chosen in Step 2 (crash type, custom group such as motorcycle involved or an age group, restriction)
+  const multi = S.focus.values.length > 1;
+  $("focusRecap").innerHTML = `<span class="status" style="margin:0">From Step 2:</span> ${$("focusSummary").innerHTML}
+    <button class="link" id="recapEdit" style="margin-left:6px">change in Step 2</button>`;
+  $("recapEdit").onclick = () => goStep(2);
+  $("focusRecapHint").textContent = multi
+    ? "Different values usually have different factors. Analyze each one on its own and pick its factors, or use one set of factors for all of them together. Each choice keeps its own ticks."
+    : "The factor table below is for this focus.";
   if ($("xlsxAll")) $("xlsxAll").classList.toggle("hidden", S.focus.values.length < 2);
   const keys = S.focus.values.length > 1 ? [ALL, ...S.focus.values] : [ALL];
   $("setTabs").innerHTML = keys.map((k) => {
     const st = k === S.cur ? {selected: S.selected} : S.sets[k];
     const n = st && st.selected ? st.selected.size : 0;
-    const label = k === ALL ? (S.focus.values.length > 1 ? "All selected types together" : esc(setName(k))) : esc(k);
+    const label = k === ALL ? (S.focus.values.length > 1 ? "All selected together" : esc(setName(k))) : esc(k);
     return `<button class="set-tab ${k === S.cur ? "on" : ""} ${n ? "has" : ""}" data-set="${esc(k)}">${label}<span class="n">${n ? n + " factor" + (n > 1 ? "s" : "") : ""}</span></button>`;
   }).join("");
   $("setTabs").querySelectorAll("[data-set]").forEach((b) => b.onclick = () => { if (b.dataset.set !== S.cur) switchSet(b.dataset.set); });
@@ -1536,9 +1590,9 @@ async function runScan() {
   $("scanBtn").disabled = true; setStatus($("scanStatus"), "Scanning columns ...");
   try {
     const forKey = S.cur;
-    const d = await api("/api/scan", {focus: {column: S.focus.column, values: setTypes(forKey)}, extra: S.extra, group2: S.group2, breakdown: $("byCol").value || null,
+    const d = await api("/api/scan", {focus: {column: S.focus.column, values: setTypes(forKey)}, extra: S.extra, group2: S.group2, breakdown: null,
       min_focus: +$("minFocus").value || 5, max_levels: +$("maxLevels").value || 40});
-    // keep ticks that still exist after a re-scan (e.g. after changing the crash frequency column)
+    // keep ticks that still exist after a re-scan (e.g. after changing the split crash counts column)
     const keep = new Map();
     d.columns.forEach((col) => col.conditions.forEach((c) => { if (S.selected.has(condKey(c))) keep.set(condKey(c), c); }));
     if (forKey !== S.cur) return; // user switched type while scanning
@@ -1553,13 +1607,13 @@ $("scanBtn").onclick = runScan;
 
 /* Excel download of the full scan (every value of every column), before picking factors */
 function scanRequest(key) {
-  return {focus: {column: S.focus.column, values: setTypes(key)}, extra: S.extra, group2: S.group2, breakdown: $("byCol").value || null,
+  return {focus: {column: S.focus.column, values: setTypes(key)}, extra: S.extra, group2: S.group2, breakdown: null,
     min_focus: +$("minFocus").value || 5, max_levels: +$("maxLevels").value || 40};
 }
 async function downloadXlsx(keys, btn) {
   btn.disabled = true; setStatus($("xlsxStatus"), keys.length > 1 ? `Building workbook (${keys.length} sheets) ...` : "Building workbook ...");
   try {
-    const sheetName = (k) => k === ALL && S.focus.values.length > 1 ? "All selected types" : setName(k);
+    const sheetName = (k) => k === ALL && S.focus.values.length > 1 ? "All selected" : setName(k);
     const body = {sets: keys.map((k) => ({name: sheetName(k), scan: scanRequest(k)})), group2_name: g2Name(), sort: $("catSort").value,
       meta: {focus_column: S.focus.column, min_focus: +$("minFocus").value || 5,
         group2: S.group2 ? `${g2Name()} = ${S.group2.column}: ${S.group2.values.join(", ")}` : "",
@@ -1588,7 +1642,7 @@ function cvPayload() {
 }
 async function cvRun() {
   $("cvGrid").innerHTML = '<div class="status">Calculating ...</div>'; $("cvSide").innerHTML = "";
-  if (!cvPayload().columns.length) { $("cvGrid").innerHTML = '<div class="status warn">No <b>unordered</b> column is ticked. Tick unordered columns (e.g. lighting, road system) in the table.</div>'; return; }
+  if (!cvPayload().columns.length) { $("cvGrid").innerHTML = '<div class="status warn">No <b>unordered</b> column is selected. Select unordered columns (e.g. lighting, road system) in the table.</div>'; return; }
   try { S.cv = await api("/api/cramers", cvPayload()); S.cvFor = S.cur; cvRender(); renderScreening(); }
   catch (err) { $("cvGrid").innerHTML = `<div class="status err">${esc(err.message)}</div>`; }
 }
@@ -1671,7 +1725,7 @@ async function cvCard(i, j) {
 }
 function openCvDirect() {
   if (!S.scan) return;
-  if (!cmColumns().some((c) => cmPick(c).on)) { setStatus($("segRatesStatus"), "Tick 'Use' for at least one column.", "warn"); return; }
+  if (!cmColumns().some((c) => cmPick(c).on)) { setStatus($("segRatesStatus"), "Select 'Use' for at least one column (or click select all shown).", "warn"); return; }
   $("cvOverlay").classList.remove("hidden"); cvRun();
 }
 $("cvOpen").onclick = () => typeCheck("cv");
@@ -1926,6 +1980,15 @@ function ccRender() {
   });
   h += `</tbody></table>`;
   h += `<div class="status" id="ccSel" style="margin-top:6px"></div>`;
+  // quick ticks by Based On
+  const BO = ["Both", "Network", "Tot Crash"], cnt = (b) => d.rows.filter((r) => r.based_on === b && scond(r)).length;
+  const nPass = BO.reduce((s, b) => s + cnt(b), 0);
+  const quick = `<div class="actions" style="margin:0 0 6px;gap:6px;align-items:center;flex-wrap:wrap">
+    <span class="status" style="margin:0">Select all values that are:</span>
+    ${BO.map((b) => `<button class="btn secondary" style="padding:3px 10px" data-ccbo="${b}" ${cnt(b) ? "" : "disabled"} title="Add every value whose Based On is ${b} as a factor (adds to what is already selected)">${b} (${cnt(b)})</button>`).join("")}
+    <button class="btn secondary" style="padding:3px 10px" data-ccbo="pass" ${nPass ? "" : "disabled"} title="Both + Network + Tot Crash">All that pass (${nPass})</button>
+    <button class="link" data-ccbo="clear" title="Unselect every value of this column">unselect all in this column</button></div>`;
+  h = quick + h;
   h += `<p class="hint" style="margin-top:10px;max-width:900px"><b>NF</b> focus crashes with the value &middot; <b>pF</b> their share of all focus crashes &middot;
     <b>pN</b> share of network miles with the value${road ? "" : " (not applicable to a crash column)"} &middot; <b>pC</b> share of all crashes with the value.
     <b>p</b> = one-sided exact binomial test: the chance of seeing NF or more focus crashes if they fell on the value in proportion to pN (or pC); green = below &alpha; = ${d.alpha}.
@@ -1937,6 +2000,15 @@ function ccRender() {
     $("ccSel").textContent = n ? `${n} value${n > 1 ? "s" : ""} of this column ticked as factors for ${setName(S.cur)}.` : "Tick a value to use it as a risk factor.";
   };
   ccSelNote();
+  $("ccMain").querySelectorAll("[data-ccbo]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.ccbo;
+    d.rows.forEach((r) => {
+      const q = scond(r); if (!q) return;
+      if (k === "clear") S.selected.delete(condKey(q));
+      else if (k === "pass" ? BO.includes(r.based_on) : r.based_on === k) S.selected.set(condKey(q), q);
+    });
+    updateSelCount(); ccRender();
+  });
   $("ccMain").querySelectorAll("[data-cct]").forEach((cb) => cb.onchange = () => {
     const q = scond(d.rows[+cb.dataset.cct]);
     if (!q) return;
@@ -2071,7 +2143,7 @@ function cmCard(i, j) {
 }
 /* which columns go into the matrix (user's choice, remembered for the session); default: all, 0 kept */
 S.cmPicks = {};
-function cmPick(col) { return S.cmPicks[col] || (S.cmPicks[col] = {on: true, zero: false}); }
+function cmPick(col) { return S.cmPicks[col] || (S.cmPicks[col] = {on: false, zero: false}); }
 function cmPickerHtml() {
   const cols = cmColumns().filter(colOrdered);
   const nOn = cols.filter((c) => cmPick(c).on).length;
@@ -2119,7 +2191,7 @@ function cmColumns() {
 async function cmRun() {
   $("cmGrid").innerHTML = '<div class="status">Calculating ...</div>';
   $("cmSide").innerHTML = cmPickerHtml(); cmBindPicker();
-  if (!cmColumns().some((c) => cmPick(c).on && colOrdered(c))) { $("cmGrid").innerHTML = '<div class="status warn">No <b>ordered</b> column is ticked. Tick ordered columns (numbers, ranges, yes/no) on the right or in the table.</div>'; S.cmPickOpen = true; $("cmPickBox").open = true; return; }
+  if (!cmColumns().some((c) => cmPick(c).on && colOrdered(c))) { $("cmGrid").innerHTML = '<div class="status warn">No <b>ordered</b> column is selected. Select ordered columns (numbers, ranges, yes/no) on the right or in the table.</div>'; S.cmPickOpen = true; $("cmPickBox").open = true; return; }
   try { S.cm = await api("/api/correlation", cmPayload()); S.cmFor = S.cur; cmRender(); renderScreening(); }
   catch (err) { $("cmGrid").innerHTML = `<div class="status err">${esc(err.message)}</div>`; }
 }
@@ -2231,7 +2303,7 @@ $("cmOpen").onclick = () => typeCheck("cm");
 function typeCheck(which) {
   if (!S.scan) return;
   const cols = cmColumns().filter((c) => cmPick(c).on);
-  if (!cols.length) { setStatus($("segRatesStatus"), "Tick 'Use' for at least one column.", "warn"); return; }
+  if (!cols.length) { setStatus($("segRatesStatus"), "Select 'Use' for at least one column (or click select all shown).", "warn"); return; }
   if (S.skipTypeCheck) { (which === "cm" ? openCmDirect : openCvDirect)(); return; }
   S.ctWhich = which;
   renderTypeCheck();
@@ -2324,7 +2396,7 @@ $("cmXlsx").onclick = async () => {
 $("segRates").onclick = async () => {
   saveCur();
   const sets = Object.entries(S.sets).filter(([k, st]) => st && st.selected && st.selected.size)
-    .map(([k, st]) => ({name: k === ALL && S.focus.values.length > 1 ? "All selected types" : setName(k), types: setTypes(k),
+    .map(([k, st]) => ({name: k === ALL && S.focus.values.length > 1 ? "All selected" : setName(k), types: setTypes(k),
       conditions: [...st.selected.values()].map((c) => ({column: c.column, op: c.op, value: c.value, kind: c.kind}))}));
   if (!sets.length) { setStatus($("segRatesStatus"), "Tick at least one row first.", "warn"); return; }
   const btn = $("segRates"); btn.disabled = true; setStatus($("segRatesStatus"), "Building workbook ...");
@@ -2340,7 +2412,6 @@ $("segRates").onclick = async () => {
   btn.disabled = false;
 };
 $("xlsxAll").onclick = () => downloadXlsx(S.focus.values.length > 1 ? [ALL, ...S.focus.values] : [ALL], $("xlsxAll"));
-$("byCol").onchange = () => { if (S.scan) runScan(); };
 $("showAll").onchange = () => { if (S.scan) renderScan(); };
 $("viewMode").onchange = () => { if (S.scan) renderScan(); try { localStorage.setItem("hrn.viewMode", $("viewMode").value); } catch (e) { /* ignore */ } };
 try { const v = localStorage.getItem("hrn.viewMode"); if (v) $("viewMode").value = v; } catch (e) { /* ignore */ }
@@ -2370,7 +2441,7 @@ function renderColumnsView() {
   let nShown = 0, nHiddenCols = 0;
   let h = `<thead><tr>
       <th rowspan="2" title="Ordered columns go to Spearman, unordered columns to Cramer's V">Use</th><th rowspan="2" class="l">Column</th><th rowspan="2" title="Number of different values">Values</th>
-      ${B.length ? `<th colspan="${B.length}" title="${esc(d.breakdown.column)}">Crash Frequency</th>` : ""}
+      ${B.length ? `<th colspan="${B.length}" title="All crashes meeting the condition, split by ${esc(d.breakdown.column)}">Crashes by ${esc(d.breakdown.column)}</th>` : ""}
       <th colspan="2">Total</th><th colspan="2">${esc(n1)}</th>${G2 ? `<th colspan="2">${esc(n2)}</th>` : ""}
       <th colspan="${G2 ? 2 : 1}" title="Highest &times; normal with Prob. &ge; 95% and at least the minimum crashes">Strongest value</th>
       <th rowspan="2" title="Values of this column ticked as risk factors">Factors</th><th rowspan="2"></th>
@@ -2443,7 +2514,7 @@ function renderScan() {
     const G2s = d.has_group2, n1s = setName(S.cur), n2s = g2Name();
     $("scanSummary").innerHTML = `<b>${esc(n1s)}</b>: <b>${fmt(d.n_focus)}</b> of <b>${fmt(d.n_universe)}</b> crashes (<b>${(100 * d.base_rate).toFixed(1)}%</b> overall).`
       + (G2s ? ` <b>${esc(n2s)}</b>: <b>${fmt(d.all.n_g2)}</b> crashes.` : "")
-      + ` ${d.columns.length} columns. Tick <b>Use</b> for the columns to screen, run Spearman / Cram&eacute;r&rsquo;s V, then open a column&rsquo;s <b>Values</b> to pick factors.`;
+      + ` ${d.columns.length} columns. Select <b>Use</b> for the columns to screen (none are selected to start), run Spearman / Cram&eacute;r&rsquo;s V, then open a column&rsquo;s <b>Values</b> to pick factors.`;
     renderColumnsView();
     return;
   }
@@ -2458,7 +2529,7 @@ function renderScan() {
   const gs = (cls) => `class="gs ${cls || ""}"`;
   let html = `<thead><tr>
       <th rowspan="2" title="Use as a factor">&#10003;</th><th rowspan="2" class="l">Category</th><th rowspan="2" class="l">Factor</th>
-      ${B.length ? `<th colspan="${B.length}" title="${esc(d.breakdown.column)}">Crash Frequency</th>` : ""}
+      ${B.length ? `<th colspan="${B.length}" title="All crashes meeting the condition, split by ${esc(d.breakdown.column)}">Crashes by ${esc(d.breakdown.column)}</th>` : ""}
       <th colspan="2">Total</th><th colspan="5">${esc(n1)}</th>${G2 ? `<th colspan="4">${esc(n2)}</th>` : ""}
     </tr><tr>
       ${B.map((b, i) => { const sh = (d.breakdown.short || B)[i]; return `<th title="${esc(b)}">${esc(sh.length > 8 ? sh.slice(0, 7) + "…" : sh)}</th>`; }).join("")}
@@ -2599,6 +2670,7 @@ function leaveStep4() {
   setLegend(pointLayer ? (S.pointLegend || "") : "");
 }
 function enterStep4() {
+  updateRepProfileNote();
   if (pointLayer) map.removeLayer(pointLayer);
   if (baseLayer && S.features) drawBaseRoads({type: "FeatureCollection", features: S.features}, false);
   setLegend("");
@@ -2725,7 +2797,7 @@ $("hrnMode").onchange = () => {
 
 function requestScore() { clearTimeout(scoreTimer); scoreTimer = setTimeout(runScore, 250); }
 async function runScore() {
-  if (!S.crashTypes.length) { setStatus($("scoreStatus"), "Tick at least one crash type.", "warn"); if (scoreGroup) { map.removeLayer(scoreGroup); scoreGroup = null; } return; }
+  if (!S.crashTypes.length) { setStatus($("scoreStatus"), "Tick at least one value.", "warn"); if (scoreGroup) { map.removeLayer(scoreGroup); scoreGroup = null; } return; }
   setStatus($("scoreStatus"), "Scoring the network ...");
   try {
     const d = await api("/api/score", {focus: S.focus, extra: S.extra, sets: scoreSets(), hrn: hrnPayloadOpts()});
@@ -2758,11 +2830,19 @@ function renderHrnSummary() {
 
 /* Step 4 exports: Word report and Excel */
 async function downloadReport(kind, btn) {
-  if (!S.crashTypes.length) { setStatus($("repStatus"), "Tick at least one crash type.", "warn"); return; }
+  if (!S.crashTypes.length) { setStatus($("repStatus"), "Tick at least one value.", "warn"); return; }
   btn.disabled = true; setStatus($("repStatus"), "Building " + (kind === "docx" ? "report" : "workbook") + " ...");
   try {
     const title = $("reportTitle").value.trim() || "HRN Risk Factors";
+    let prof = null, profImgs = null;
+    if ($("repProfile").checked) {
+      setStatus($("repStatus"), "Building the crash profile ...");
+      try { await pfEnsure(); } catch (err) { /* reported below */ }
+      if (S.pf && S.pf.res) { prof = pfPayload(); profImgs = await pfChartImages(); }
+      else setStatus($("repStatus"), "Crash profile could not be built (check the severity column in Step 1 > Crash profile); report made without it.", "warn");
+    }
     const body = {focus: S.focus, extra: S.extra, sets: scoreSets(), hrn: hrnPayloadOpts(), binom: binomOpts(), title, top_n: 20,
+      profile: prof, profile_images: profImgs,
       meta: {focus_column: S.focus.column, extra: S.extra ? `${S.extra.column}: ${S.extra.values.join(", ")}` : ""}};
     const res = await fetch("/api/report-" + kind, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     if (!res.ok) { let msg = res.statusText; try { msg = (await res.json()).error || msg; } catch (e) { /* not JSON */ } throw new Error(msg); }

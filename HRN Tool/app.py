@@ -603,7 +603,7 @@ KABCO = "KABCO"
 
 
 def breakdown_codes(df: pd.DataFrame, column: str | None):
-    """Integer code per row for the 'Crash frequency' columns (-1 = blank), plus ordered labels.
+    """Integer code per row for the 'Split crash counts by' columns (-1 = blank), plus ordered labels.
     KABCO-style values are put in K, A, B, C, O order; anything else by count."""
     if not column:
         return None, [], []
@@ -612,7 +612,7 @@ def breakdown_codes(df: pd.DataFrame, column: str | None):
     txt = df[column].astype("string").str.strip()
     counts = txt.value_counts()
     if len(counts) > 12:
-        raise ValueError(f"'{column}' has {len(counts)} values; pick a column with 12 or fewer for the crash frequency columns.")
+        raise ValueError(f"'{column}' has {len(counts)} values; pick a column with 12 or fewer values for Split crash counts by (or leave it blank).")
     labels = list(counts.index.astype(str))
     ranks = [severity_rank(lb) for lb in labels]
     if labels and all(r is not None for r in ranks):
@@ -1261,6 +1261,7 @@ def crash_profile(payload: dict) -> dict:
                 for k in (i, j):
                     if "Combined" not in rows[k]["badges"]:
                         rows[k]["badges"].append("Combined")
+                    rows[k].setdefault("together_with", []).append(rows[j if k == i else i]["name"])
     # exact combinations (UpSet) among severe crashes
     combos = []
     if K:
@@ -1283,50 +1284,122 @@ def crash_profile(payload: dict) -> dict:
 
 def export_profile_xlsx(payload: dict) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
-    from openpyxl.utils import get_column_letter
-    d = crash_profile(payload)
-    lvl = "Fatal" if d["level"] == "fatal" else "KSI"
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Emphasis areas"
+    wb.remove(wb.active)
+    add_profile_sheets(wb, payload, crash_profile(payload))
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+BADGE_LABEL = {"Large": "Large share", "Severe": "More severe", "Growing": "Rising", "Combined": "Often together"}
+
+
+def badge_text(r) -> str:
+    """Plain-language badges for reports, e.g. 'More severe, Often together (with Motorcyclists)'."""
+    out = []
+    for b in r.get("badges", []):
+        t = BADGE_LABEL.get(b, b)
+        if b == "Combined" and r.get("together_with"):
+            t += " (with " + ", ".join(r["together_with"]) + ")"
+        out.append(t)
+    return ", ".join(out)
+
+
+def _decode_png(data_url) -> bytes | None:
+    """PNG bytes from a 'data:image/png;base64,...' string sent by the page (chart pictures)."""
+    import base64
+    if not data_url or not isinstance(data_url, str) or "," not in data_url:
+        return None
+    try:
+        raw = base64.b64decode(data_url.split(",", 1)[1])
+        return raw if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
+    except Exception:
+        return None
+
+
+def add_profile_sheets(wb, payload: dict, d: dict, prefix: str = "", images: dict | None = None) -> None:
+    """Crash profile sheets (emphasis areas, overlap matrix, by year, combinations, pairs, definitions)
+    added to an existing workbook; chart pictures go on their own sheet when Pillow is available."""
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    lvl = "Fatal" if d["level"] == "fatal" else "KSI"
+    ws = wb.create_sheet(prefix + "Emphasis areas")
     fill = PatternFill("solid", fgColor="3F4E66")
     head = lambda w: [setattr(c, "font", Font(bold=True, color="FFFFFF")) or setattr(c, "fill", fill) for c in w[w.max_row]]
     ws.append([f"Crash profile - {lvl}: {d['S']:,} of {d['N']:,} crashes ({100 * d['base']:.1f}%)"])
     ws["A1"].font = Font(bold=True, size=13)
     ws.append([])
     ws.append(["Group", "Crashes", f"{lvl} crashes", f"Share of {lvl}", "Share of crashes", f"{lvl} rate", "Severity ratio",
-               "p (severity)", "Trend / yr", f"Only in this group ({lvl})", "Badges"])
+               "p (severity)", "Trend / yr", f"Only in this group ({lvl})", "Flags"])
     head(ws)
     for r in d["rows"]:
         ws.append([r["name"], r["n"], r["s"], r["share_s"], r["share_n"], r["rate"], r["ratio"], r["p"], r.get("trend"),
-                   r["only"], ", ".join(r["badges"]) + (" (small numbers)" if r["small"] else "")])
+                   r["only"], badge_text(r) + (" (small numbers)" if r["small"] else "")])
         for ci, f in ((4, "0.0%"), (5, "0.0%"), (6, "0.0%"), (7, "0.00"), (8, "0.0000"), (9, "+0.0%;-0.0%")):
             ws.cell(ws.max_row, ci).number_format = f
     for i, wd in enumerate([34, 10, 10, 10, 10, 9, 10, 10, 10, 12, 30], start=1):
         ws.column_dimensions[get_column_letter(i)].width = wd
     names = [r["name"] for r in d["rows"]]
+    # overlap matrix: crashes in both groups, % of the row group and lift
+    ws = wb.create_sheet(prefix + "Overlap matrix")
+    ws.append([f"{lvl} crashes in both groups (diagonal = group total). Below each count: % of the row group, and how many "
+               f"times more often the two happen together than if they were unrelated (1.0x = chance; 2.0x = twice as often; "
+               f"under 1 = less often). Purple = Often together (1.5x or more, at least 5 crashes)."])
+    ws["A1"].font = Font(italic=True)
+    idx = [i for i, r in enumerate(d["rows"]) if r["s"] > 0]
+    pair = {}
+    for pr in d["pairs"]:
+        pair[(pr["a"], pr["b"])] = pair[(pr["b"], pr["a"])] = pr
+    ws.append([""] + [names[j] for j in idx]); head(ws)
+    for c in ws[ws.max_row]:
+        c.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+    ws.row_dimensions[ws.max_row].height = 48
+    purple, light, diag = PatternFill("solid", fgColor="E9DDF5"), PatternFill("solid", fgColor="F6F2FB"), PatternFill("solid", fgColor="EEF1F4")
+    for i in idx:
+        row = [names[i]]
+        for j in idx:
+            if i == j:
+                row.append(d["rows"][i]["s"])
+                continue
+            pr = pair.get((i, j))
+            if not pr or not pr["n"]:
+                row.append("")
+                continue
+            pct = pr["pct_a"] if pr["a"] == i else pr["pct_b"]
+            row.append(f"{pr['n']}\n{round(100 * pct)}% \u00b7 {pr['lift']:.1f}x" if pr["lift"] is not None else str(pr["n"]))
+        ws.append(row)
+        rr = ws.max_row
+        for k, j in enumerate(idx, start=2):
+            cell = ws.cell(rr, k)
+            cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+            pr = pair.get((i, j))
+            cell.fill = diag if i == j else purple if (pr and pr["combined"]) else light if (pr and pr["lift"] and pr["lift"] >= 1) else PatternFill()
+        ws.row_dimensions[rr].height = 30
+    ws.column_dimensions["A"].width = 32
+    for k in range(2, len(idx) + 2):
+        ws.column_dimensions[get_column_letter(k)].width = 13
     if d["years"]:
-        ws = wb.create_sheet("By year")
+        ws = wb.create_sheet(prefix + "By year")
         ws.append(["Group"] + d["years"]); head(ws)
         for r in d["rows"]:
             ws.append([r["name"]] + (r.get("by_year") or []))
         ws.column_dimensions["A"].width = 34
-    ws = wb.create_sheet("Combinations")
+    ws = wb.create_sheet(prefix + "Combinations")
     ws.append([f"Groups ({lvl} crashes, exact combination)", f"{lvl} crashes"]); head(ws)
     for c in d["combos"]:
         ws.append([" + ".join(names[k] for k in c["sets"]), c["n"]])
     ws.append([f"In none of the groups", d["none"]])
     ws.column_dimensions["A"].width = 70
-    ws = wb.create_sheet("Pairs")
-    ws.append(["Group A", "Group B", f"{lvl} crashes in both", "% of A", "% of B", "Lift", "Together more than chance"]); head(ws)
+    ws = wb.create_sheet(prefix + "Pairs")
+    ws.append(["Group A", "Group B", f"{lvl} crashes in both", "% of A", "% of B", "Times more than chance", "Often together"]); head(ws)
     for p in d["pairs"]:
         ws.append([names[p["a"]], names[p["b"]], p["n"], p["pct_a"], p["pct_b"], p["lift"], "yes" if p["combined"] else ""])
         ws.cell(ws.max_row, 4).number_format = ws.cell(ws.max_row, 5).number_format = "0%"
         ws.cell(ws.max_row, 6).number_format = "0.00"
     for i, wd in enumerate([30, 30, 12, 8, 8, 8, 14], start=1):
         ws.column_dimensions[get_column_letter(i)].width = wd
-    ws = wb.create_sheet("Definitions")
+    ws = wb.create_sheet(prefix + "Definitions")
     ws.append(["Group", "Combine", "Column", "Values"]); head(ws)
     for g in payload.get("groups") or []:
         for c in g.get("conditions") or []:
@@ -1335,12 +1408,39 @@ def export_profile_xlsx(payload: dict) -> bytes:
     ws.append([])
     ws.append(["Severity", lvl, sv.get("column"), " / ".join(map(str, (sv.get("fatal") if d["level"] == "fatal" else sv.get("ksi")) or []))])
     ws.append(["Formulas", "", "", "share of severe = s/S; severity ratio = (s/n)/(S/N); p = one-sided exact binomial P(X>=s), "
-               "X~Bin(n, S/N); trend = e^b-1 (b = slope of ln(severe per year + 0.5)); lift = P(A and B)/(P(A)P(B))"])
+               "X~Bin(n, S/N); trend = e^b-1 (b = slope of ln(severe per year + 0.5)); times more than chance (lift) = "
+               "P(A and B)/(P(A)P(B)) = actual overlap / (sA x sB / S)"])
+    ws.append([])
+    ws.append(["Flag", "", "", "Meaning"]); head_row = ws.max_row
+    for k, txt in (("Large share", "At least 10% of all severe crashes are in this group: a big part of the problem."),
+                   ("More severe", "Crashes in this group end in death or serious injury at least 1.5 times as often as the average "
+                                   "crash, and the difference is unlikely to be chance (p < 0.05)."),
+                   ("Rising", "Severe crashes in this group are growing at least 5 percentage points a year faster than all severe crashes."),
+                   ("Often together", "This group shares at least 5 severe crashes with another group (named in brackets), 1.5 or more "
+                                      "times as many as you'd expect if the two were unrelated. Worth treating together."),
+                   ("Times more than chance", "Actual crashes in both groups / the number expected if the groups were unrelated. "
+                                              "1.0x = chance, 2.0x = twice as often, under 1 = less often than chance.")):
+        ws.append([k, "", "", txt])
+    for c in ws[head_row]:
+        c.font = Font(bold=True)
     for i, wd in enumerate([30, 10, 26, 80], start=1):
         ws.column_dimensions[get_column_letter(i)].width = wd
-    bio = io.BytesIO()
-    wb.save(bio)
-    return bio.getvalue()
+    pics = [(k, _decode_png((images or {}).get(k))) for k in ("bubble", "upset")]
+    pics = [(k, b) for k, b in pics if b]
+    if pics:
+        ws = wb.create_sheet(prefix + "Charts")
+        try:
+            from openpyxl.drawing.image import Image as XLImage  # needs Pillow
+            row = 1
+            for k, b in pics:
+                ws.cell(row, 1, {"bubble": "Overlapping groups (bubble chart)", "upset": "Exact combinations (UpSet chart)"}[k]).font = Font(bold=True)
+                img = XLImage(io.BytesIO(b))
+                scale = min(1.0, 900 / img.width)
+                img.width, img.height = img.width * scale, img.height * scale
+                ws.add_image(img, f"A{row + 1}")
+                row += int(img.height / 20) + 4
+        except ImportError:
+            ws.append(["The charts need the Pillow package in Excel (pip install pillow); they are in the Word report."])
 
 
 def profile_values(column: str) -> dict:
@@ -1502,7 +1602,7 @@ def _sheet_title(name: str, used: set) -> str:
 
 def export_scan_xlsx(payload: dict) -> bytes:
     """Workbook with one sheet per crash type: every condition of every scanned column, laid out
-    like the factor table (Category | Factor | Crash Frequency | Total | group | second group),
+    like the factor table (Category | Factor | Crashes by <column> | Total | group | second group),
     plus Expected / x normal / Extra / Over-represented, a Skipped sheet and an Info sheet."""
     try:
         from openpyxl import Workbook
@@ -1545,7 +1645,7 @@ def export_scan_xlsx(payload: dict) -> bytes:
         # header: two rows like the factor table
         groups = [("Category", 1), ("Factor", 1), ("Source", 1)]
         if B:
-            groups.append(("Crash Frequency" + (f" ({scan['breakdown']['column']})" if scan.get("breakdown") else ""), len(B)))
+            groups.append((("Crashes by " + scan["breakdown"]["column"]) if scan.get("breakdown") else "Crashes by", len(B)))
         groups += [("Total", 2), (name, 7)]
         if G2:
             groups.append((g2_name, 4))
@@ -3043,6 +3143,13 @@ def export_report_xlsx(payload: dict) -> bytes:
             ws.append([lb])
         ws.column_dimensions["A"].width = 70
 
+    if payload.get("profile"):
+        try:
+            add_profile_sheets(wb, payload["profile"], crash_profile(payload["profile"]), prefix="Profile - ",
+                               images=payload.get("profile_images") or {})
+        except ValueError as exc:
+            wb.create_sheet("Profile - not included").append([str(exc)])
+
     ws = wb.create_sheet("Info", 0)
     ws.append([title])
     ws["A1"].font = Font(bold=True, size=13)
@@ -3223,6 +3330,16 @@ def export_report_docx(payload: dict) -> bytes:
     fix_widths(t, [Inches(0.5), Inches(2.6), Inches(0.75), Inches(0.8), Inches(0.9), Inches(0.75), Inches(0.75)])
     doc.add_paragraph()
 
+    prof = payload.get("profile")
+    if prof:
+        try:
+            pdata = crash_profile(prof)
+        except ValueError as exc:
+            pdata = None
+            doc.add_paragraph(f"Crash profile not included: {exc}")
+        if pdata:
+            _docx_profile_section(doc, pdata, prof, payload.get("profile_images") or {}, set_text, shade, fix_widths)
+
     doc.add_heading("Notes", level=2)
     for k, v in REPORT_NOTES:
         p = doc.add_paragraph(style="List Bullet")
@@ -3234,6 +3351,101 @@ def export_report_docx(payload: dict) -> bytes:
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def _docx_profile_section(doc, d: dict, prof: dict, images: dict, set_text, shade, fix_widths) -> None:
+    """Crash profile in the Word report: emphasis-area table, bubble and UpSet charts, overlap matrix."""
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+    lvl = "Fatal" if d["level"] == "fatal" else "KSI"
+    center = WD_ALIGN_PARAGRAPH.CENTER
+    pc = lambda v: "" if v is None else f"{100 * v:.1f}%"
+    doc.add_page_break()
+    doc.add_heading("Crash profile - emphasis areas (FHWA / NHTSA)", level=2)
+    sv = prof.get("severity") or {}
+    doc.add_paragraph(
+        f"{lvl}: {d['S']:,} of {d['N']:,} crashes ({100 * d['base']:.1f}%)"
+        + (f", {d['years'][0]}-{d['years'][-1]}" if d.get("years") else "")
+        + f". Severity column {sv.get('column') or '-'} = {', '.join(map(str, (sv.get('fatal') if d['level'] == 'fatal' else sv.get('ksi')) or []))}. "
+        "Groups overlap (a crash can be in several), so shares do not add up to 100%; "
+        f"{d['none']:,} {lvl} crashes are in none of the groups.")
+    order = sorted(range(len(d["rows"])), key=lambda i: -d["rows"][i]["s"])
+    heads = ["Group", "Crashes", lvl, f"Share of {lvl}", f"{lvl} rate", "Severity ratio", "Trend / yr", "Flags"]
+    t = doc.add_table(rows=1, cols=len(heads))
+    t.style = "Table Grid"
+    for i, h_ in enumerate(heads):
+        set_text(t.rows[0].cells[i], h_, bold=True, align=center if i else None, size=8.5)
+        shade(t.rows[0].cells[i], "D9E2F3")
+    for i in order:
+        r = d["rows"][i]
+        c = t.add_row().cells
+        vals = [r["name"] + (" (small numbers)" if r["small"] else ""), f"{r['n']:,}", f"{r['s']:,}", pc(r["share_s"]), pc(r["rate"]),
+                "" if r["ratio"] is None else f"{r['ratio']:.2f}x",
+                "" if r.get("trend") is None else f"{100 * r['trend']:+.0f}%", badge_text(r)]
+        for k, v in enumerate(vals):
+            set_text(c[k], v, align=center if 0 < k < 7 else None, size=8.5)
+            if k == 5 and r["ratio"] is not None and r["ratio"] >= 1.5:
+                shade(c[k], "F8D7D3")
+    fix_widths(t, [Inches(2.1), Inches(0.65), Inches(0.55), Inches(0.7), Inches(0.6), Inches(0.7), Inches(0.65), Inches(1.0)])
+    p = doc.add_paragraph()
+    p.add_run("Severity ratio = how many times more likely a crash in this group is to be KSI than the average crash. "
+              "Flags: Large share = at least 10% of all KSI crashes. More severe = severity ratio 1.5 or more, and not "
+              "likely due to chance (p < 0.05). Rising = growing at least 5 points a year faster than all KSI crashes. "
+              "Often together = shares at least 5 KSI crashes with another group, 1.5 or more times as many as you'd "
+              "expect if the two were unrelated (the partner group is named in brackets).").font.size = Pt(8)
+    for key, title in (("bubble", "How the groups overlap"), ("upset", "Exact combinations of groups (UpSet)")):
+        b = _decode_png(images.get(key))
+        if b:
+            doc.add_heading(title, level=3)
+            doc.add_picture(io.BytesIO(b), width=Inches(6.6))
+            doc.paragraphs[-1].alignment = center
+    # overlap matrix on a landscape page
+    idx = [i for i in order if d["rows"][i]["s"] > 0]
+    if len(idx) >= 2:
+        sec = doc.add_section()
+        sec.orientation = WD_ORIENT.LANDSCAPE
+        sec.page_width, sec.page_height = sec.page_height, sec.page_width
+        sec.left_margin = sec.right_margin = Inches(0.5)
+        doc.add_heading("Overlap matrix", level=3)
+        doc.add_paragraph(f"{lvl} crashes in both groups; below: % of the row group, and how many times more often the two "
+                          "happen together than if they were unrelated (1.0x = chance, 2.0x = twice as often, under 1 = less often). "
+                          "Purple = Often together. Diagonal = group total.").runs[0].font.size = Pt(8.5)
+        pair = {}
+        for pr in d["pairs"]:
+            pair[(pr["a"], pr["b"])] = pair[(pr["b"], pr["a"])] = pr
+        n = len(idx)
+        t = doc.add_table(rows=n + 1, cols=n + 1)
+        t.style = "Table Grid"
+        for k, j in enumerate(idx, start=1):
+            set_text(t.rows[0].cells[k], d["rows"][j]["name"], bold=True, align=center, size=7)
+            shade(t.rows[0].cells[k], "D9E2F3")
+        for r_, i in enumerate(idx, start=1):
+            set_text(t.rows[r_].cells[0], d["rows"][i]["name"], bold=True, size=7.5)
+            for k, j in enumerate(idx, start=1):
+                cell = t.rows[r_].cells[k]
+                if i == j:
+                    set_text(cell, f"{d['rows'][i]['s']:,}", bold=True, align=center, size=7.5)
+                    shade(cell, "EEF1F4")
+                    continue
+                pr = pair.get((i, j))
+                if not pr or not pr["n"]:
+                    set_text(cell, "-", align=center, size=7)
+                    continue
+                pct = pr["pct_a"] if pr["a"] == i else pr["pct_b"]
+                set_text(cell, f"{pr['n']:,}", bold=True, align=center, size=7.5)
+                run = cell.paragraphs[0].add_run(f"\n{round(100 * pct)}% \u00b7 {pr['lift']:.1f}x" if pr["lift"] is not None else "")
+                run.font.size = Pt(6.5)
+                if pr["combined"]:
+                    shade(cell, "E9DDF5")
+                elif pr["lift"] and pr["lift"] >= 1:
+                    shade(cell, "F6F2FB")
+        avail = 10.0 - 1.5
+        fix_widths(t, [Inches(1.5)] + [Inches(avail / n)] * n)
+        sec2 = doc.add_section()
+        sec2.orientation = WD_ORIENT.PORTRAIT
+        sec2.page_width, sec2.page_height = sec2.page_height, sec2.page_width
+        sec2.left_margin = sec2.right_margin = Inches(0.8)
 
 
 def road_detail(rid: int) -> dict:
