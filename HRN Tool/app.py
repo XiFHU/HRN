@@ -389,8 +389,102 @@ def detect_latlon(cols: list[str], df: pd.DataFrame) -> dict:
 # Spatial matching (the only part that needs geopandas)
 # ----------------------------------------------------------------------------
 
-def snap_points_to_roads(lon, lat, crash_idx, crs_code, roads_ll, tol_ft):
-    """Return (matched crash_idx array, road_id array, distance_ft array, all points lon/lat in WGS84)."""
+TIE_FT = 0.01  # roads within this many feet of the nearest one count as equally near (a tie)
+_ROAD_WORDS = {"STREET": "ST", "AVENUE": "AVE", "ROAD": "RD", "DRIVE": "DR", "BOULEVARD": "BLVD", "HIGHWAY": "HWY",
+               "LANE": "LN", "PARKWAY": "PKWY", "COURT": "CT", "PLACE": "PL", "CIRCLE": "CIR", "TERRACE": "TER",
+               "NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W", "INTERSTATE": "I", "STATE": "SH", "US": "US"}
+
+
+def norm_road_name(v) -> str:
+    """Upper-case, punctuation removed, common suffixes / directions abbreviated: 'W. Colfax Avenue' -> 'W COLFAX AVE'."""
+    if v is None or (isinstance(v, float) and not math.isfinite(v)) or pd.isna(v):
+        return ""
+    words = re.sub(r"[^0-9A-Z ]+", " ", str(v).upper()).split()
+    return " ".join(_ROAD_WORDS.get(w, w) for w in words)
+
+
+def names_match(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 3 and re.search(r"(^| )" + re.escape(short) + r"( |$)", long_) is not None
+
+
+def guess_crash_road_column(cols: list[str]) -> str | None:
+    """Crash-file column with the street / route the crash happened on (used only to break ties)."""
+    pats = [r"^(road|street|roadway|route|rd|st)[ _]?(name|nm)$", r"^on[ _]?(street|road|route)", r"^(primary|main)[ _]?(road|street|route)",
+            r"^(road|street|roadway|route)$", r"location[ _]?1", r"^(road|street)[ _]?(desc|description)$"]
+    for pat in pats:
+        for c in cols:
+            if re.search(pat, str(c).strip().lower()):
+                return c
+    return None
+
+
+def road_stable_keys(roads_ll, ids) -> dict:
+    """Key per road (only for the road ids given) that does not depend on the order of the road file:
+    the normalised geometry as WKT, then the attribute values (for exact duplicates)."""
+    ids = sorted({int(i) for i in ids})
+    if not ids:
+        return {}
+    sub = roads_ll.iloc[ids]
+    try:
+        geo = [g.normalize().wkt if g is not None else "" for g in sub.geometry]
+    except Exception:
+        geo = [g.wkt if g is not None else "" for g in sub.geometry]
+    attrs = sub.drop(columns=sub.geometry.name).astype("string").fillna("").agg("|".join, axis=1).tolist()
+    return {i: f"{g}|{a}" for i, g, a in zip(ids, geo, attrs)}
+
+
+def resolve_ties(joined: pd.DataFrame, road_keys, crash_names=None, road_names=None, tie_m: float = TIE_FT * 0.3048):
+    # road_keys: dict {road_id: key} or a function(list of road ids) -> such a dict
+    """Pick one road per crash from the nearest-road candidates, with a documented, order-independent rule.
+
+    joined: one row per (crash point, candidate road) with columns 'pt' (point id), 'road_id', 'dist_m'
+    (as returned by sjoin_nearest, which lists every road at the same minimum distance).
+    Candidates = roads within tie_m of the nearest one. One candidate -> 'nearest'. Several (a tie, e.g.
+    a crash on the crossing point or shared end of two segments):
+      1. 'name match': keep the candidates whose road name matches the crash's street / route name;
+      2. among those (or all candidates if none match), take the smallest stable road key
+         ('stable key'); such crashes are flagged for review.
+    Returns a DataFrame indexed by 'pt' with road_id, dist_m, n_tied, rule, candidates."""
+    if joined.empty:
+        return pd.DataFrame(columns=["road_id", "dist_m", "n_tied", "rule", "candidates"])
+    j = joined[["pt", "road_id", "dist_m"]].copy()
+    j["road_id"] = j["road_id"].astype(int)
+    j = j.drop_duplicates(["pt", "road_id"])
+    j = j[j["dist_m"] <= j.groupby("pt")["dist_m"].transform("min") + tie_m]
+    n = j.groupby("pt")["road_id"].transform("size")
+    tied_ids = j.loc[n > 1, "road_id"].tolist()
+    keys = road_keys(tied_ids) if callable(road_keys) else road_keys
+    j["key"] = [keys.get(r, "") if (c > 1) else "" for r, c in zip(j["road_id"], n)]
+    single = j[n == 1]
+    out = pd.DataFrame({"road_id": single["road_id"].to_numpy(), "dist_m": single["dist_m"].to_numpy(),
+                        "n_tied": 1, "rule": "nearest", "candidates": ""}, index=single["pt"].to_numpy())
+    tied = j[n > 1]
+    rows = []
+    for pt, g in tied.groupby("pt", sort=True):
+        cand = g
+        rule = "stable key"
+        if crash_names is not None and road_names is not None:
+            cn = norm_road_name(crash_names.get(pt))
+            hit = g[[names_match(cn, norm_road_name(road_names[r])) for r in g["road_id"]]]
+            if len(hit):
+                cand, rule = hit, "name match"
+        pick = cand.sort_values(["key", "dist_m"]).iloc[0]
+        rows.append((pt, int(pick["road_id"]), float(pick["dist_m"]), len(g), rule,
+                     ";".join(str(int(r)) for r in sorted(g["road_id"]))))
+    if rows:
+        t = pd.DataFrame(rows, columns=["pt", "road_id", "dist_m", "n_tied", "rule", "candidates"]).set_index("pt")
+        out = pd.concat([out, t])
+    return out.sort_index()
+
+
+def snap_points_to_roads(lon, lat, crash_idx, crs_code, roads_ll, tol_ft, crash_names=None, road_names=None):
+    """Return (matched crash_idx, road_id, distance_ft, all point crash_idx, all points lon/lat in WGS84,
+    network miles, resolve_ties result)."""
     import geopandas as gpd
     pts = gpd.GeoDataFrame({"crash_idx": crash_idx}, geometry=gpd.points_from_xy(lon, lat), crs=f"EPSG:{crs_code}")
     pts_ll = pts.to_crs(4326)
@@ -401,12 +495,108 @@ def snap_points_to_roads(lon, lat, crash_idx, crs_code, roads_ll, tol_ft):
     roads_m["road_id"] = np.arange(len(roads_ll))
     roads_m = roads_m.to_crs(utm)
     pts_m = pts_ll.to_crs(utm)
-    joined = gpd.sjoin_nearest(pts_m, roads_m, how="inner", max_distance=tol_ft * FT_TO_M, distance_col="dist_m")
-    joined = joined[~joined.index.duplicated(keep="first")]
+    # sjoin_nearest lists EVERY road at the minimum distance (e.g. both segments at a shared end point or a
+    # crossing, distance 0); resolve_ties then picks one with an order-independent rule
+    near = gpd.sjoin_nearest(pts_m, roads_m, how="inner", max_distance=tol_ft * FT_TO_M, distance_col="dist_m")
+    joined = near[["road_id", "dist_m"]]
+    joined = joined.rename_axis("pt").reset_index()
+    cn = None
+    if crash_names is not None:
+        cn = dict(zip(range(len(pts_ll)), pd.Series(crash_names).reindex(pts_ll["crash_idx"]).tolist()))
+    res = resolve_ties(joined, lambda ids: road_stable_keys(roads_ll, ids), cn, road_names)
     all_lonlat = np.column_stack([pts_ll.geometry.x.values, pts_ll.geometry.y.values])
-    return (pts_ll.loc[joined.index, "crash_idx"].to_numpy(), joined["road_id"].to_numpy(),
-            (joined["dist_m"] / FT_TO_M).to_numpy(), pts_ll["crash_idx"].to_numpy(), all_lonlat,
-            float(roads_m.length.sum() / 1609.344))
+    return (pts_ll.loc[res.index, "crash_idx"].to_numpy(), res["road_id"].to_numpy(dtype=int),
+            (res["dist_m"] / FT_TO_M).to_numpy(), pts_ll["crash_idx"].to_numpy(), all_lonlat,
+            float(roads_m.length.sum() / 1609.344), res)
+
+
+def tie_counts() -> dict:
+    rows = (STATE.get("ties") or {}).get("rows") or []
+    return {"tied": len(rows),
+            "tied_by_name": sum(r["rule"] == "name match" for r in rows),
+            "tied_by_key": sum(r["rule"] == "stable key" for r in rows),
+            "tied_by_user": sum(r["rule"] == "your choice" for r in rows)}
+
+
+def _road_label(i: int) -> str:
+    rn = (STATE.get("ties") or {}).get("road_name_col") or STATE.get("road_name_col")
+    name = ""
+    if rn and rn in STATE["road_attr"].columns:
+        v = STATE["road_attr"].iloc[i][rn]
+        name = "" if pd.isna(v) else str(v)
+    return f"Segment {i}" + (f" - {name}" if name else "")
+
+
+def ties_list() -> dict:
+    """Tied crashes for the review table: crash street, the tied segments (id + name), the pick and why."""
+    need_state("combined")
+    t = STATE.get("ties") or {"rows": []}
+    cc = t.get("crash_road_col")
+    crashes = STATE["crashes"]
+    out = []
+    for r in t["rows"]:
+        cands = [int(x) for x in str(r["candidates"]).split(";") if x != ""]
+        street = "" if not cc else crashes.loc[r["crash_idx"], cc]
+        out.append({"crash_idx": r["crash_idx"], "crash_row": r["crash_row"],
+                    "street": "" if pd.isna(street) else str(street),
+                    "road_id": r["road_id"], "rule": r["rule"], "auto_road_id": r.get("auto_road_id", r["road_id"]),
+                    "options": [{"id": c, "label": _road_label(c)} for c in cands]})
+    return {"rows": out, **tie_counts()}
+
+
+def set_tie_choices(payload: dict) -> dict:
+    """Apply the user's segment for tied crashes ({crash_idx: road_id}; null = back to the automatic rule)
+    to the combined table, without re-matching every crash."""
+    need_state("combined")
+    comb = STATE["combined"]
+    attr = STATE["road_attr"]
+    t = STATE.get("ties") or {"rows": []}
+    by = {r["crash_idx"]: r for r in t["rows"]}
+    picks = STATE.setdefault("tie_choices", {})
+    pos = pd.Series(np.arange(len(comb)), index=comb["__crash_idx"].to_numpy())
+    for k, v in (payload.get("choices") or {}).items():
+        ci = int(k)
+        r = by.get(ci)
+        if r is None:
+            continue
+        cands = [int(x) for x in str(r["candidates"]).split(";") if x != ""]
+        if v is None or v == "" or int(v) == r.get("auto_road_id"):
+            picks.pop(ci, None)
+            new, rule = r.get("auto_road_id", r["road_id"]), r.get("auto_rule", r["rule"])
+        else:
+            if int(v) not in cands:
+                raise ValueError(f"Segment {v} is not one of the segments tied for crash row {r['crash_row']}.")
+            picks[ci] = int(v)
+            new, rule = int(v), "your choice"
+        i = int(pos[ci])
+        comb.at[i, "__road_id"] = new
+        comb.at[i, "__snap_rule"] = rule
+        for col in attr.columns:
+            comb.at[i, "road:" + col] = attr.iloc[new][col]
+        r["road_id"], r["rule"] = new, rule
+    if STATE.get("map_stats"):
+        STATE["map_stats"].update(tie_counts())
+    return ties_list()
+
+
+def ties_csv() -> bytes:
+    """Crashes that were equally near two or more roads, with the road picked and the rule used."""
+    need_state("combined")
+    t = STATE.get("ties") or {"rows": []}
+    attr = STATE["road_attr"]
+    rn = t.get("road_name_col")
+    nm = (lambda i: str(attr.iloc[i][rn])) if rn else (lambda i: "")
+    crashes = STATE["crashes"]
+    cc = t.get("crash_road_col")
+    out = []
+    for r in t["rows"]:
+        cands = [int(x) for x in str(r["candidates"]).split(";") if x != ""]
+        out.append({"crash_row_in_file": r["crash_row"],
+                    "crash_street": "" if not cc else crashes.iloc[r["crash_row"] - 2][cc],
+                    "road_segment_picked": r["road_id"], "road_name_picked": nm(r["road_id"]),
+                    "rule": r["rule"], "tied_segments": " | ".join(f"{c} {nm(c)}".strip() for c in cands)})
+    cols = ["crash_row_in_file", "crash_street", "road_segment_picked", "road_name_picked", "rule", "tied_segments"]
+    return pd.DataFrame(out, columns=cols).to_csv(index=False).encode("utf-8-sig")
 
 
 def build_map(params: dict) -> dict:
@@ -428,8 +618,33 @@ def build_map(params: dict) -> dict:
     if valid.sum() == 0:
         raise ValueError("No usable coordinates in the chosen columns.")
     idx = crashes.index.to_numpy()[valid]
-    m_idx, m_road, m_dist, p_idx, p_lonlat, miles = snap_points_to_roads(
-        lon[valid], lat[valid], idx, crs_code, STATE["roads"], tol_ft)
+    # street / road name columns, used only to break ties (a crash equally near 2+ segments). The page
+    # sends the user's choice ("" = none); without it the guesses are used.
+    if "crash_road_col" in params:
+        crash_road_col = params.get("crash_road_col") or None
+    else:
+        crash_road_col = guess_crash_road_column(list(crashes.columns))
+    if crash_road_col not in crashes.columns:
+        crash_road_col = None
+    if "road_name_col" in params:
+        rn = params.get("road_name_col") or None
+        STATE["road_name_col"] = rn if rn in STATE["road_attr"].columns else None
+    rn_col = STATE.get("road_name_col")
+    m_idx, m_road, m_dist, p_idx, p_lonlat, miles, res = snap_points_to_roads(
+        lon[valid], lat[valid], idx, crs_code, STATE["roads"], tol_ft,
+        crash_names=crashes[crash_road_col] if (crash_road_col and rn_col) else None,
+        road_names=STATE["road_attr"][rn_col].tolist() if (crash_road_col and rn_col) else None)
+
+    # the user's own choices for tied crashes (kept across rebuilds; cleared when a file is re-loaded)
+    rules = res["rule"].to_numpy(dtype=object).copy()
+    cand_txt = res["candidates"].to_numpy(dtype=object)
+    m_road = np.asarray(m_road, dtype=int).copy()
+    picks = STATE.get("tie_choices") or {}
+    if picks:
+        for i in np.flatnonzero(res["n_tied"].to_numpy() > 1):
+            want = picks.get(int(m_idx[i]))
+            if want is not None and str(want) in str(cand_txt[i]).split(";"):
+                m_road[i] = int(want); rules[i] = "your choice"
 
     comb = crashes.loc[m_idx].reset_index(drop=True)
     road_part = STATE["road_attr"].loc[m_road].add_prefix("road:").reset_index(drop=True)
@@ -437,7 +652,16 @@ def build_map(params: dict) -> dict:
     comb["__road_id"] = m_road
     comb["__crash_idx"] = m_idx
     comb["__dist_ft"] = m_dist
+    comb["__n_tied"] = res["n_tied"].to_numpy(dtype=int)
+    comb["__snap_rule"] = rules
     STATE["combined"] = comb
+    tied = res["n_tied"].to_numpy() > 1
+    STATE["ties"] = {"crash_road_col": crash_road_col, "road_name_col": rn_col,
+                     "rows": [{"crash_idx": int(ci), "crash_row": int(ci) + 2, "road_id": int(r), "rule": rl,
+                               "auto_road_id": int(a), "auto_rule": ar, "candidates": cd}
+                              for ci, r, rl, a, ar, cd in zip(m_idx[tied], m_road[tied], rules[tied],
+                                                              res["road_id"].to_numpy(dtype=int)[tied],
+                                                              res["rule"].to_numpy()[tied], cand_txt[tied])]}
 
     matched_set = set(m_idx.tolist())
     flags = np.fromiter((i in matched_set for i in p_idx), dtype=bool, count=len(p_idx))
@@ -456,6 +680,8 @@ def build_map(params: dict) -> dict:
         "unmatched": int(valid.sum() - len(comb)),
         "no_coordinates": int((~valid).sum()),
         "median_distance_ft": float(np.median(m_dist)) if len(m_dist) else None,
+        **tie_counts(),
+        "crash_road_col": crash_road_col,
         "tolerance_ft": tol_ft,
         "roads": int(len(STATE["roads"])),
         "network_miles": miles,
@@ -543,6 +769,50 @@ def chi2_sf(x: float, df: int) -> float:
     return gamma_q(df / 2.0, x / 2.0)
 
 
+def betai(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta I_x(a, b) (continued fraction, Numerical Recipes 6.4)."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    lbt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x)
+
+    def cf(a, b, x):
+        tiny = 1e-300
+        qab, qap, qam = a + b, a + 1, a - 1
+        c, d = 1.0, 1 - qab * x / qap
+        d = 1 / (d if abs(d) > tiny else tiny)
+        h = d
+        for m in range(1, 400):
+            m2 = 2 * m
+            aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+            d = 1 + aa * d; d = tiny if abs(d) < tiny else d
+            c = 1 + aa / c; c = tiny if abs(c) < tiny else c
+            d = 1 / d; h *= d * c
+            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+            d = 1 + aa * d; d = tiny if abs(d) < tiny else d
+            c = 1 + aa / c; c = tiny if abs(c) < tiny else c
+            d = 1 / d; delta = d * c; h *= delta
+            if abs(delta - 1) < 1e-14:
+                break
+        return h
+    if x < (a + 1) / (a + b + 2):
+        return math.exp(lbt) * cf(a, b, x) / a
+    return 1.0 - math.exp(lbt) * cf(b, a, 1 - x) / b
+
+
+def spearman_p(r: float, n: int) -> float | None:
+    """Two-sided p-value of a Spearman rho from n pairs: t = r sqrt((n-2)/(1-r^2)) on n-2 degrees of
+    freedom (the standard approximation, as in scipy.stats.spearmanr). None when n < 4."""
+    if r is None or not np.isfinite(r) or n is None or n < 4:
+        return None
+    df = n - 2
+    if abs(r) >= 1:
+        return 0.0
+    t2 = r * r * df / (1 - r * r)
+    return float(betai(df / 2, 0.5, df / (df + t2)))
+
+
 def gamma_q(a: float, x: float) -> float:
     """Regularized upper incomplete gamma Q(a, x)."""
     if x <= 0:
@@ -576,6 +846,23 @@ def gamma_q(a: float, x: float) -> float:
     return min(1.0, max(0.0, math.exp(log_front) * h))
 
 
+def bh_qvalues(pvals) -> list:
+    """Benjamini-Hochberg adjusted p-values (q). None stays None and is not counted as a test."""
+    idx = [i for i, p in enumerate(pvals) if p is not None and np.isfinite(p)]
+    out = [None] * len(pvals)
+    m = len(idx)
+    if not m:
+        return out
+    ps = np.array([pvals[i] for i in idx], dtype=float)
+    order = np.argsort(ps)
+    q = ps[order] * m / np.arange(1, m + 1)
+    q = np.minimum.accumulate(q[::-1])[::-1]
+    q = np.minimum(q, 1.0)
+    for k, o in enumerate(order):
+        out[idx[o]] = float(q[k])
+    return out
+
+
 def stat_block(n_all: int, n_foc: int, N: int, F: int) -> dict:
     base = F / N if N else 0
     exp = n_all * base
@@ -588,14 +875,17 @@ def stat_block(n_all: int, n_foc: int, N: int, F: int) -> dict:
         "lift": (n_foc / n_all) / base if (n_all and base) else None,
         "excess": n_foc - exp,
         "z": (n_foc - exp) / math.sqrt(var) if var > 0 else 0,
-        "prob": poisson_cdf(int(n_foc), exp),
+        # Prob. = 1 - p, p = P(this many focus crashes or more | the condition made no difference):
+        # exact one-sided hypergeometric (Fisher) test, since focus crashes are part of all crashes
+        "p": hyper_sf(n_foc, N, n_all, F) if (N and F) else None,
+        "prob": (1.0 - hyper_sf(n_foc, N, n_all, F)) if (N and F) else None,
     }
 
 
 def group_block(n_all: int, n_g: int, N: int, G: int) -> dict:
     """Count / share / Prob. of a second (display-only) group such as KSI."""
     exp = n_all * (G / N) if N else 0
-    return {"n": int(n_g), "share": n_g / G if G else 0, "prob": poisson_cdf(int(n_g), exp) if G else None,
+    return {"n": int(n_g), "share": n_g / G if G else 0, "prob": (1.0 - hyper_sf(n_g, N, n_all, G)) if (G and N) else None,
             "lift": (n_g / exp) if exp > 0 else None}
 
 
@@ -1187,7 +1477,7 @@ def _group_mask(df: pd.DataFrame, g: dict) -> np.ndarray:
 def crash_profile(payload: dict) -> dict:
     """Emphasis-area profile. For each group g, with S = severe crashes (KSI or fatal) and N = all crashes:
     share of severe = s_g / S; severity rate = s_g / n_g; severity ratio = (s_g / n_g) / (S / N);
-    severity p = P(X >= s_g), X ~ Binomial(n_g, S / N) (one-sided exact); trend = e^b - 1, b = least-squares
+    severity p = P(X >= s_g), X ~ Hypergeometric(N, S, n_g) (one-sided Fisher exact); trend = e^b - 1, b = least-squares
     slope of ln(severe per year + 0.5) on year; overlaps among severe crashes: exact combination counts (UpSet),
     pairwise counts and lift = P(A and B) / (P(A) P(B))."""
     df = profile_source()
@@ -1225,7 +1515,7 @@ def crash_profile(payload: dict) -> dict:
         n_g, s_g = int(m.sum()), int((m & sev).sum())
         rate = s_g / n_g if n_g else None
         ratio = (rate / base) if (rate is not None and base) else None
-        p = binom_sf(s_g, n_g, base) if n_g else None
+        p = hyper_sf(s_g, N, S, n_g) if n_g else None  # one-sided Fisher: the group's crashes are part of all crashes
         r = {"name": g["name"], "n": n_g, "s": s_g, "share_s": s_g / S, "share_n": n_g / N, "rate": rate, "ratio": ratio, "p": p,
              "small": s_g < th["min_n"], "found": n_g > 0}
         if years is not None and n_g:
@@ -1407,7 +1697,7 @@ def add_profile_sheets(wb, payload: dict, d: dict, prefix: str = "", images: dic
     sv = payload.get("severity") or {}
     ws.append([])
     ws.append(["Severity", lvl, sv.get("column"), " / ".join(map(str, (sv.get("fatal") if d["level"] == "fatal" else sv.get("ksi")) or []))])
-    ws.append(["Formulas", "", "", "share of severe = s/S; severity ratio = (s/n)/(S/N); p = one-sided exact binomial P(X>=s), "
+    ws.append(["Formulas", "", "", "share of severe = s/S; severity ratio = (s/n)/(S/N); p = one-sided Fisher exact (hypergeometric) P(X>=s), "
                "X~Bin(n, S/N); trend = e^b-1 (b = slope of ln(severe per year + 0.5)); times more than chance (lift) = "
                "P(A and B)/(P(A)P(B)) = actual overlap / (sA x sB / S)"])
     ws.append([])
@@ -1569,6 +1859,15 @@ def scan_factors(payload: dict) -> dict:
             "kind": info, "best_excess": over[0]["excess"] if over else 0, "has_over": bool(over),
             "conditions": conds,
         })
+    # Benjamini-Hochberg q-values over every condition tested in this scan (one family per group): the
+    # scan runs many tests, so about alpha x (number of tests) raw p < alpha are expected by chance alone
+    allc = [c for r in results for c in r["conditions"]]
+    for q, c in zip(bh_qvalues([c.get("p") for c in allc]), allc):
+        c["q"] = q
+    if g2 is not None:
+        g2c = [c["g2"] for c in allc if c.get("g2")]
+        for q, g in zip(bh_qvalues([None if g.get("prob") is None else 1.0 - g["prob"] for g in g2c]), g2c):
+            g["q"] = q
     results.sort(key=lambda r: (not r["has_over"], -r["best_excess"]))
     all_row = {"n_all": N, "n_focus": F, "miles": total_len, "cpm": (F / total_len) if total_len else None}
     if by_labels:
@@ -1581,6 +1880,7 @@ def scan_factors(payload: dict) -> dict:
         "min_focus": min_focus,
         "breakdown": {"column": by_col, "labels": by_labels, "short": by_short} if by_labels else None,
         "has_group2": g2 is not None, "all": all_row,
+        "n_tests": sum(1 for c in allc if c.get("p") is not None),
     })
 
 
@@ -1651,7 +1951,10 @@ def export_scan_xlsx(payload: dict) -> bytes:
             groups.append((g2_name, 4))
         subs = ["", "", ""] + list(B) + ["#", "%", "#", "%", "Prob.", "Expected", "x normal", "Extra", "Crashes / mi"]
         subs += (["#", "%", "x normal", "Prob."] if G2 else []) + ["Over-represented"]
+        over_col = len(subs)
+        subs += ["p", "q (many tests)"]
         groups.append(("", 1))
+        groups.append(("Exact test", 2))
         c = 1
         for title, span in groups:
             ws.cell(1, c, title)
@@ -1660,9 +1963,9 @@ def export_scan_xlsx(payload: dict) -> bytes:
             c += span
         for i, t in enumerate(subs, start=1):
             ws.cell(2, i, t)
-        for col in (1, 2, 3, len(subs)):
+        for col in (1, 2, 3, over_col):
             ws.merge_cells(start_row=1, start_column=col, end_row=2, end_column=col)
-        ws.cell(1, len(subs), "Over-represented")
+        ws.cell(1, over_col, "Over-represented")
         for r in (1, 2):
             for i in range(1, len(subs) + 1):
                 cell = ws.cell(r, i)
@@ -1675,7 +1978,7 @@ def export_scan_xlsx(payload: dict) -> bytes:
         A = scan["all"]
         row = ["All", "", ""] + list(A.get("by") or []) + [A["n_all"], 1, A["n_focus"], 1, None, None, None, None,
                                                             None if A.get("cpm") is None else round(A["cpm"], 2)]
-        row += ([A.get("n_g2"), 1, None, None] if G2 else []) + [None]
+        row += ([A.get("n_g2"), 1, None, None] if G2 else []) + [None, None, None]
         ws.append(row)
         for i in range(1, len(subs) + 1):
             ws.cell(3, i).fill = all_fill
@@ -1707,7 +2010,7 @@ def export_scan_xlsx(payload: dict) -> bytes:
                 if G2:
                     g = q.get("g2") or {}
                     vals += [g.get("n"), g.get("share"), round(g["lift"], 2) if g.get("lift") is not None else None, g.get("prob")]
-                vals += ["Yes" if q["over"] else ""]
+                vals += ["Yes" if q["over"] else "", q.get("p"), q.get("q")]
                 ws.append(vals)
                 r = ws.max_row
                 for i in range(1, len(vals) + 1):
@@ -1736,7 +2039,7 @@ def export_scan_xlsx(payload: dict) -> bytes:
         ws.column_dimensions["C"].width = 8
         for i in range(4, len(subs) + 1):
             ws.column_dimensions[get_column_letter(i)].width = 9
-        ws.column_dimensions[get_column_letter(len(subs))].width = 15
+        ws.column_dimensions[get_column_letter(over_col)].width = 15
         ws.auto_filter.ref = f"A2:{get_column_letter(len(subs))}{ws.max_row}"
 
     ws = wb.create_sheet("Info", 0)
@@ -1758,7 +2061,7 @@ def export_scan_xlsx(payload: dict) -> bytes:
     for line in ["Columns:",
                  "Total #, % - all crashes meeting the condition and their share of all crashes.",
                  "Group #, % - crashes of the type meeting the condition and their share of that type.",
-                 "Prob. - Poisson P(X <= observed), mean = Total # x normal rate. Near 100% = clearly over-represented.",
+                 "Prob. - 1 - p, p = one-sided Fisher exact (hypergeometric) P(this many focus crashes or more if the condition made no difference). Near 100% = clearly over-represented.",
                  "Expected - crashes of the type expected under the condition if it made no difference.",
                  "x normal - how many times more common the type is under the condition (1.0 = no difference).",
                  "Extra - observed minus expected.",
@@ -1844,9 +2147,18 @@ def _chi_stats(t: np.ndarray):
     exp = np.outer(t.sum(axis=1), t.sum(axis=0)) / n
     chi2 = float(((t - exp) ** 2 / exp).sum())
     df = (r - 1) * (c - 1)
-    v = math.sqrt(chi2 / (n * (min(r, c) - 1)))
-    return {"chi2": chi2, "df": df, "p": chi2_sf(chi2, df), "v": min(1.0, v), "n": int(n),
-            "low": float((exp < 5).mean())}
+    v_raw = math.sqrt(chi2 / (n * (min(r, c) - 1)))
+    # bias-corrected V (Bergsma 2013): raw V is inflated in small or many-category tables
+    phi2c = max(0.0, chi2 / n - (r - 1) * (c - 1) / (n - 1)) if n > 1 else 0.0
+    rc = r - (r - 1) ** 2 / (n - 1) if n > 1 else r
+    kc = c - (c - 1) ** 2 / (n - 1) if n > 1 else c
+    den = min(rc - 1, kc - 1)
+    v = math.sqrt(phi2c / den) if den > 0 else 0.0
+    low = float((exp < 5).mean())
+    # Cochran's rule: the chi-square p is unreliable when > 20% of expected counts are under 5 or any is under 1
+    sparse = bool(low > 0.2 or exp.min() < 1)
+    return {"chi2": chi2, "df": df, "p": chi2_sf(chi2, df), "v": min(1.0, v), "v_raw": min(1.0, v_raw), "n": int(n),
+            "low": low, "sparse": sparse}
 
 
 def cramers_data(payload: dict) -> dict:
@@ -1890,6 +2202,7 @@ def cramers_data(payload: dict) -> dict:
         codes.append(gm.astype(int)); labels.append([f"not {n2}", n2]); colof.append("__g2"); outcome.append(len(names) - 1)
     k = len(names)
     V = np.full((k, k), np.nan); P = np.full((k, k), np.nan); NN = np.zeros((k, k)); LOW = np.full((k, k), np.nan)
+    SP = np.zeros((k, k), dtype=bool); VR = np.full((k, k), np.nan)
     for i in range(k):
         V[i, i] = 1.0
         for j in range(i):
@@ -1898,10 +2211,11 @@ def cramers_data(payload: dict) -> dict:
                 continue
             V[i, j] = V[j, i] = st["v"]; P[i, j] = P[j, i] = st["p"]
             NN[i, j] = NN[j, i] = st["n"]; LOW[i, j] = LOW[j, i] = st["low"]
+            SP[i, j] = SP[j, i] = st["sparse"]; VR[i, j] = VR[j, i] = st["v_raw"]
     CV_CACHE.clear()
     CV_CACHE.update(codes=codes, labels=labels, names=names)
     return {"names": names, "sources": sources, "kinds": kinds, "labels": labels, "colof": colof,
-            "outcome": outcome, "V": V, "P": P, "N": NN, "LOW": LOW, "n_crashes": int(len(u)), "n_focus": int(fm.sum()),
+            "outcome": outcome, "V": V, "P": P, "N": NN, "LOW": LOW, "SPARSE": SP, "V_RAW": VR, "n_crashes": int(len(u)), "n_focus": int(fm.sum()),
             "counts": [[int((c == x).sum()) for x in range(len(l))] for c, l in zip(codes, labels)]}
 
 
@@ -1911,6 +2225,7 @@ def cramers_json(payload: dict) -> dict:
     return clean({"names": d["names"], "sources": d["sources"], "kinds": d["kinds"], "labels": d["labels"],
                   "colof": d["colof"], "outcome": d["outcome"], "V": r(d["V"], 3), "P": r(d["P"], 8),
                   "N": [[int(x) for x in row] for row in d["N"]], "LOW": r(d["LOW"], 3), "counts": d["counts"],
+                  "SPARSE": [[bool(x) for x in row] for row in d["SPARSE"]], "V_RAW": r(d["V_RAW"], 3),
                   "n_crashes": d["n_crashes"], "n_focus": d["n_focus"]})
 
 
@@ -2009,6 +2324,39 @@ def export_cramers_xlsx(payload: dict) -> bytes:
 # Step 3: column check - one row per value, binomial tests against pN and pC
 # ----------------------------------------------------------------------------
 
+def hyper_sf(k: int, N: int, K: int, n: int) -> float:
+    """P(X >= k) for X ~ Hypergeometric(N, K, n): n items drawn without replacement from N, of which K
+    are 'marked'. This is the one-sided Fisher exact test of a 2x2 table. Used whenever the group is
+    part of the total it is compared with (focus crashes within all crashes, severe crashes within a
+    group): N crashes, K with the condition, n focus crashes, k focus crashes with the condition.
+    Exact; terms are built with a ratio recurrence from the first one (no scipy needed)."""
+    k, N, K, n = int(k), int(N), int(K), int(n)
+    if N <= 0 or n <= 0 or K <= 0:
+        return 1.0 if k <= 0 else 0.0
+    lo, hi = max(0, n - (N - K)), min(K, n)
+    if k <= lo:
+        return 1.0
+    if k > hi:
+        return 0.0
+    lc = lambda a, b: math.lgamma(a + 1) - math.lgamma(b + 1) - math.lgamma(a - b + 1)
+    logpmf = lambda x: lc(K, x) + lc(N - K, n - x) - lc(N, n)
+    mode = (n + 1) * (K + 1) // (N + 2)
+    if k > mode:
+        # upper tail, terms fall from x = k onwards
+        t = math.exp(logpmf(k)); s = t; x = k
+        while x < hi and t > s * 1e-17:
+            t *= (K - x) * (n - x) / ((x + 1) * (N - K - n + x + 1))
+            x += 1; s += t
+        return min(1.0, s)
+    # lower tail is the shorter, falling side: 1 - P(X <= k - 1)
+    x = k - 1
+    t = math.exp(logpmf(x)); s = t
+    while x > lo and t > s * 1e-17:
+        t *= x * (N - K - n + x) / ((K - x + 1) * (n - x + 1))
+        x -= 1; s += t
+    return max(0.0, min(1.0, 1.0 - s))
+
+
 def binom_sf(k: int, n: int, p: float) -> float:
     """P(X >= k) for X ~ Binomial(n, p), exact, summed in log space (no scipy needed)."""
     if k <= 0:
@@ -2037,8 +2385,9 @@ def binom_sf(k: int, n: int, p: float) -> float:
 
 def column_check(payload: dict) -> dict:
     """For one column of the factor table: per value NF, pF, pN, pC, crashes / mi, the ratios
-    pF/pN and pF/pC, one-sided binomial tests (H0: focus crashes fall on the value in proportion
-    to its share of network miles / of all crashes), Based On and weight.
+    pF/pN and pF/pC with one-sided exact tests: vs pN a binomial test (H0: focus crashes fall on the
+    value in proportion to its share of network miles); vs pC a Fisher exact / hypergeometric test,
+    because the focus crashes are part of all crashes. Based On and weight.
 
     Road column  : pN = share of network miles with the value; crash rate = NF / those miles.
     Crash column : no network share (pN not applicable); crash rate = NF / miles of the segments
@@ -2089,7 +2438,7 @@ def column_check(payload: dict) -> dict:
         pF = NF / F
         pC = n_all / N if N else 0.0
         p_net = binom_sf(NF, F, pN) if pN is not None else None
-        p_tot = binom_sf(NF, F, pC)
+        p_tot = hyper_sf(NF, N, n_all, F)  # one-sided Fisher: focus crashes are part of all crashes
         r_net = (pF / pN) if pN else None
         r_tot = (pF / pC) if pC else None
         enough = NF >= min_n
@@ -2123,12 +2472,14 @@ def compare_methods(payload: dict) -> dict:
         quals.sort(key=lambda r: (-r["weight"], -(r["r_tot"] or 0)))
         sc = item.get("screen") or {}
         stat, sp = sc.get("value"), sc.get("p")
-        s_flag = stat is not None and abs(stat) >= thr and (sp is None or sp < alpha)
+        sparse = bool(sc.get("sparse"))
+        # a sparse table (Cochran's rule fails) is descriptive only: its chi-square p cannot flag a column
+        s_flag = stat is not None and not sparse and abs(stat) >= thr and (sp is None or sp < alpha)
         b_flag = bool(quals)
         agree = ("Both methods" if s_flag and b_flag else "Binomial only" if b_flag
                  else "Spearman / V only" if s_flag else "Neither")
         out.append({"column": col, "label": d["label"], "source": d["source"], "ordered": bool(item.get("ordered")),
-                    "method": sc.get("method"), "stat": stat, "p": sp, "at": sc.get("at") or "",
+                    "method": sc.get("method"), "stat": stat, "p": sp, "at": sc.get("at") or "", "sparse": sparse,
                     "screen_flag": s_flag, "binom_flag": b_flag, "agree": agree,
                     "max_points": max([r["weight"] for r in quals], default=0),
                     "values": [{"label": r["label"], "value": r["value"], "based_on": r["based_on"], "weight": r["weight"],
@@ -2238,7 +2589,7 @@ def export_column_check_xlsx(payload: dict) -> bytes:
                  "pN = share of network miles with the value (road columns only).",
                  "pC = share of all crashes with the value.",
                  "Crashes / mi = NF / miles (road column: miles with the value; crash column: miles of the segments where those crashes happened).",
-                 "p (vs pN), p (vs pC) = one-sided exact binomial test, H0: focus crashes fall on the value in proportion to pN / pC.",
+                 "p (vs pN) = one-sided exact binomial test, H0: focus crashes fall on the value in proportion to pN. p (vs pC) = one-sided Fisher exact (hypergeometric) test, H0: focus crashes are no more likely to have the value than other crashes.",
                  "Network = pF > pN and p (vs pN) < alpha; Tot Crash = pF > pC and p (vs pC) < alpha; Both = both. "
                  "Weight: Both 2, Network / Tot Crash 1. Also needs NF >= min. crashes and ratio >= min. ratio when set."]:
         ws.append([line])
@@ -2523,7 +2874,9 @@ def correlation_json(payload: dict) -> dict:
     d = correlation_data(payload)
     r = d["rho"]
     return clean({"main_outcome": d["main_outcome"], "colof": d["colof"], "profiles": d["profiles"], "names": d["names"], "sources": d["sources"], "codings": d["codings"], "outcome": d["outcome"],
-                  "rho": [[None if not np.isfinite(x) else round(float(x), 3) for x in row] for row in r],
+                  "rho": [[None if not np.isfinite(x) else float(x) for x in row] for row in r],
+                  "p": [[spearman_p(float(x), int(m)) if np.isfinite(x) else None for x, m in zip(row, nrow)]
+                        for row, nrow in zip(r, d["n"])],
                   "n": [[int(x) for x in row] for row in d["n"]], "skipped": d["skipped"],
                   "n_segments": d["n_segments"], "n_dropped": d["n_dropped"], "min_len": d["min_len"],
                   "n_with_crashes": d["n_with_crashes"]})
@@ -2734,6 +3087,39 @@ def _factor_text(q: dict) -> str:
 # Step 4: scoring
 # ----------------------------------------------------------------------------
 
+def hrn_cutoffs(hrn: dict | None) -> tuple[str, float, float]:
+    """Validated HRN cut-offs. top: primary / secondary are percentages of segments (0-100) and
+    primary + secondary <= 100. score: fractions of Max Score (0-1) and primary >= secondary."""
+    hrn = hrn or {}
+    mode = hrn.get("mode") or "top"
+    if mode not in ("top", "score"):
+        raise ValueError(f"Unknown high-risk network rule: {mode}")
+    dflt = (5.0, 10.0) if mode == "top" else (0.75, 0.5)
+    vals = []
+    for key, d in zip(("primary", "secondary"), dflt):
+        v = hrn.get(key)
+        try:
+            v = d if v in (None, "") else float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key.title()} must be a number.")
+        if not math.isfinite(v):
+            raise ValueError(f"{key.title()} must be a number.")
+        vals.append(v)
+    p1, p2 = vals
+    if mode == "top":
+        if p1 < 0 or p2 < 0:
+            raise ValueError("Primary and Secondary must be 0% or more.")
+        if p1 + p2 > 100:
+            raise ValueError(f"Primary ({p1:g}%) + Secondary ({p2:g}%) is more than 100% of segments. "
+                             "Lower one of them so the two add up to 100% or less.")
+    else:
+        if not (0 <= p1 <= 1 and 0 <= p2 <= 1):
+            raise ValueError("Primary and Secondary must be between 0% and 100% of the Max Score.")
+        if p1 < p2:
+            raise ValueError(f"Primary ({100 * p1:g}% of Max) must be at least Secondary ({100 * p2:g}% of Max).")
+    return mode, p1, p2
+
+
 def score_network(payload: dict) -> dict:
     """Systemic scoring of the whole network (FHWA systemic approach, as used by MnDOT, Iowa DOT,
     Boston MPO): crashes pick the risk factors, then the factors are applied to EVERY segment as road
@@ -2807,16 +3193,25 @@ def score_network(payload: dict) -> dict:
 
     met = np.column_stack(masks)
     # score: per (set, column) the highest weight met; max score: per (set, column) the highest weight
+    # credited[r, i] = factor i is the one that earns the points of its (set, column) on segment r: the
+    # highest positive weight met (first in the list on equal weights). Factors met that earn nothing
+    # (a lower threshold of the same column, or weight 0 = off) are not counted.
     gkeys = list(dict.fromkeys(groups))
     score = np.zeros(n_roads)
     max_score = 0.0
+    credited = np.zeros_like(met)
     for g in gkeys:
-        idx = [i for i, x in enumerate(groups) if x == g]
+        idx = np.array([i for i, x in enumerate(groups) if x == g])
         wv = np.array([weights[i] for i in idx])
-        part = np.where(met[:, idx], wv[None, :], 0.0).max(axis=1)
+        wm = np.where(met[:, idx], wv[None, :], 0.0)
+        best = wm.argmax(axis=1)
+        part = wm[np.arange(n_roads), best]
         score += part
+        on = part > 0
+        credited[np.flatnonzero(on), idx[best[on]]] = True
         max_score += float(wv.max()) if len(wv) else 0.0
-    n_met = met.sum(axis=1)
+    n_met = credited.sum(axis=1)
+    other = met & ~credited
     norm = score / max_score if max_score > 0 else np.zeros(n_roads)
 
     # HRN tiers
@@ -2832,8 +3227,7 @@ def score_network(payload: dict) -> dict:
     tier = np.zeros(n_roads, dtype=int)
     rank_pct = np.full(n_roads, np.nan)
     group_info = []
-    p1 = float(hrn.get("primary") if hrn.get("primary") not in (None, "") else (5 if mode == "top" else 0.75))
-    p2 = float(hrn.get("secondary") if hrn.get("secondary") not in (None, "") else (10 if mode == "top" else 0.5))
+    mode, p1, p2 = hrn_cutoffs(hrn)
     for g in pd.unique(gv):
         ids = np.flatnonzero(gv == g)
         sc = score[ids]
@@ -2845,8 +3239,9 @@ def score_network(payload: dict) -> dict:
         if mode == "score":
             t1, t2 = p1 * max_score, p2 * max_score
         else:
-            k1 = max(1, math.ceil(n * p1 / 100)) if p1 > 0 else 0
-            k2 = max(1, math.ceil(n * (p1 + p2) / 100)) if p2 > 0 else k1
+            # rank of the last segment in each tier; clamped to the group size as a backstop
+            k1 = min(n, max(1, math.ceil(n * p1 / 100))) if (p1 > 0 and n) else 0
+            k2 = min(n, max(1, math.ceil(n * (p1 + p2) / 100))) if (p2 > 0 and n) else k1
             t1 = srt[k1 - 1] if k1 else np.inf
             t2 = srt[k2 - 1] if k2 else np.inf
         is1 = (sc >= t1) & (sc > 0)
@@ -2867,7 +3262,8 @@ def score_network(payload: dict) -> dict:
         rows.append({
             "id": rid, "n": int(n_met[rid]), "s": round(float(score[rid]), 4), "z": round(float(norm[rid]), 4),
             "tier": int(tier[rid]), "rk": None if np.isnan(rank_pct[rid]) else round(float(rank_pct[rid]), 4),
-            "g": str(gv[rid]), "c": int(crash_total[rid]), "f": np.flatnonzero(met[rid]).tolist(),
+            "g": str(gv[rid]), "c": int(crash_total[rid]), "f": np.flatnonzero(credited[rid]).tolist(),
+            "fx": np.flatnonzero(other[rid]).tolist(),
             "t": type_counts[rid].tolist(), "mi": mi, "cpm": (crash_total[rid] / mi) if mi else None,
         })
     tot_mi = lambda m: float(np.nansum(lengths[m])) if lengths is not None else None
@@ -2960,7 +3356,7 @@ def report_data(payload: dict) -> dict:
             st_ = stat_block(n_all, NF, N, F)
             # Based On with the exact one-sided binomial test (same rules as the Column check page)
             p_net = binom_sf(NF, F, pN) if (pN is not None and F) else None
-            p_tot = binom_sf(NF, F, pC) if F else None
+            p_tot = hyper_sf(NF, N, n_all, F) if F else None
             r_net = (pF / pN) if pN else None
             r_tot = (pF / pC) if pC else None
             enough = NF >= min_n
@@ -3013,7 +3409,7 @@ REPORT_NOTES = [
     ("pF", "share of the crash type that has the factor (NF / crashes of the type)"),
     ("pN", "share of the road network (miles) that has the factor; road factors only"),
     ("pC", "share of all crashes that have the factor"),
-    ("Based On", "exact one-sided binomial test: Network = pF significantly above pN, Tot Crash = pF significantly "
+    ("Based On", "exact one-sided tests (binomial vs pN, Fisher vs pC): Network = pF significantly above pN, Tot Crash = pF significantly "
                  "above pC, Both = both, Neither = neither"),
     ("Weight", "points a segment gets for the factor (set in Step 4; default 1). Within a crash type one value per "
                "column counts (the highest weight met)"),
@@ -3092,8 +3488,8 @@ def export_report_xlsx(payload: dict) -> bytes:
 
     ws = wb.create_sheet("Segments")
     cols = (["Rank", "Road id", "Name", "Length (mi)", "HRN", f"Score (of {d['max_total']:g})", "Score / Max",
-             "Top % (in group)", "Group", "Factors met", "Focus crashes", "Crashes / mi"]
-            + [f"{t} crashes" for t in d["types"]] + ["Factors met (list)"])
+             "Top % (in group)", "Group", "Factors counted", "Focus crashes", "Crashes / mi"]
+            + [f"{t} crashes" for t in d["types"]] + ["Factors counted (list)"])
     header(ws, cols)
     for i, sg in enumerate(d["segments"], start=1):
         mi = sg["miles"]
@@ -3313,7 +3709,7 @@ def export_report_docx(payload: dict) -> bytes:
     top = d["segments"][: int(payload.get("top_n") or 20)]
     t = doc.add_table(rows=1, cols=7)
     t.style = "Table Grid"
-    for i, hd in enumerate(["Rank", "Segment", "Length (mi)", "HRN", f"Score (of {num(d['max_total'])})", "Factors met", "Focus crashes"]):
+    for i, hd in enumerate(["Rank", "Segment", "Length (mi)", "HRN", f"Score (of {num(d['max_total'])})", "Factors counted", "Focus crashes"]):
         set_text(t.rows[0].cells[i], hd, bold=True, align=center)
         shade(t.rows[0].cells[i], "D9E2F3")
     for i, sg in enumerate(top, start=1):
@@ -3519,6 +3915,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(STATE["points"])
             elif url.path == "/api/focus-columns":
                 self.send_json(focus_columns())
+            elif url.path == "/api/ties":
+                self.send_json(ties_list())
+            elif url.path == "/api/ties-csv":
+                self._send(ties_csv(), "text/csv; charset=utf-8")
             elif url.path == "/api/road":
                 rid = int(parse_qs(url.query).get("id", ["-1"])[0])
                 self.send_json(road_detail(rid))
@@ -3543,6 +3943,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if url.path == "/api/build-map":
                     self.send_json(build_map(payload))
+                elif url.path == "/api/ties-set":
+                    self.send_json(set_tie_choices(payload))
                 elif url.path == "/api/values":
                     self.send_json(column_values(payload.get("column"), payload.get("filter")))
                 elif url.path == "/api/scan":
@@ -3615,15 +4017,16 @@ class Handler(BaseHTTPRequestHandler):
 def handle_upload(kind: str, filename: str, data: bytes) -> dict:
     if kind == "crash":
         df = read_crash_file(data, filename)
-        STATE.update(crashes=df, crash_name=filename, combined=None, points=None, map_stats=None)
+        STATE.update(crashes=df, crash_name=filename, combined=None, points=None, map_stats=None, tie_choices={})
         return {"name": filename, "rows": int(len(df)), "columns": column_summary(df), "sheet": LAST_SHEET_NOTE["text"],
                 "merged": MERGE_NOTE["crash"],
-                "latlon": safe_latlon_guess(df)}
+                "latlon": safe_latlon_guess(df), "street_column": guess_crash_road_column(list(df.columns))}
     if kind == "road":
         gdf, attr = read_road_file(data, filename)
         name_col = guess_name_column(list(attr.columns))
         STATE.update(roads=gdf, road_attr=attr, road_name=filename, road_name_col=name_col, road_len=road_lengths_mi(gdf),
-                     road_geojson=build_road_geojson(gdf, name_col), combined=None, points=None, map_stats=None)
+                     road_geojson=build_road_geojson(gdf, name_col), combined=None, points=None, map_stats=None,
+                     tie_choices={})
         b = gdf.total_bounds
         return {"name": filename, "rows": int(len(gdf)), "columns": [c for c in attr.columns], "merged": MERGE_NOTE["road"],
                 "name_column": name_col, "bounds": [[float(b[1]), float(b[0])], [float(b[3]), float(b[2])]]}

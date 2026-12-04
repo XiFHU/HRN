@@ -224,6 +224,11 @@
           <div><label>Max snap distance (ft)</label><input type="number" id="tolFt" value="100" min="5" max="5280"></div>
         </div>
         <div class="status warn" id="crsWarn"></div>
+        <div class="row" title="Optional. Used only when a crash is exactly as near to two or more road segments (e.g. at an intersection): the segment whose name matches the crash's street wins. Without them a fixed rule decides.">
+          <div><label>Crash street column (optional)</label><select id="crashRoadCol"></select></div>
+          <div><label>Road name column (optional)</label><select id="roadNameCol"></select></div>
+        </div>
+        <p class="hint" style="margin:2px 0 0">Used only for crashes equally near two roads (e.g. at an intersection): the road whose name matches the crash's street wins.</p>
       </div>
       <div class="actions">
         <button class="btn" id="buildBtn" disabled>Build map</button>
@@ -298,7 +303,7 @@
           <b>Group #, %</b> &ndash; crashes of the group meeting the condition, and their share of the whole group.<br>
           <b>Crashes / mi</b> &ndash; focus crashes under the condition divided by road miles: for a road attribute, the miles of road that have it; for a crash attribute, the miles of the segments where those crashes happened (hover a cell for the miles). The All row is the network average.<br>
           <b>&times; normal</b> &ndash; how many times more common the group is under the condition than overall (1.00 = no difference, 2.00 = twice, 0.50 = half). <b>&#9733;</b> marks the strongest clear condition in each category (highest &times; normal with Prob. &ge; 95%) &ndash; use it to choose between several 100% rows.<br>
-          <b>Prob.</b> &ndash; how sure we are the group is over-represented under the condition (Poisson test against the overall rate).
+          <b>Prob.</b> &ndash; how sure we are the group is over-represented under the condition (1 &minus; p from an exact one-sided Fisher test: the focus crashes are compared with all crashes, which they are part of). 95% means p &lt; 0.05.
           <span style="background:#dff3e6;color:#0d5c32;font-weight:700;padding:0 4px">&ge; 95%</span> clear,
           <span style="background:#fff6dc;color:#7a5300;padding:0 4px">&ge; 85%</span> possible, lower = no real difference.<br>
           Tick a row to use it as a factor. <i>Hover over any row for a plain-English sentence.</i>
@@ -363,8 +368,10 @@
           <span>Tick rows where Prob. &ge;</span>
           <input type="number" id="ruleProb" value="95" min="0" max="100" style="width:56px"><span>% and % of group &ge;</span>
           <input type="number" id="ruleShare" value="5" min="0" max="100" style="width:56px"><span>%</span>
+          <label style="display:inline-flex;gap:4px;margin:0 0 0 6px;font-weight:400" title="Benjamini-Hochberg: the scan runs many tests, so some raw Prob. values above 95% are expected by chance alone. With this on, a row must pass after adjusting for the number of tests (q &le; 1 - Prob.)."><input type="checkbox" id="ruleFdr" checked> adjust for many tests (q)</label>
           <button class="btn secondary" id="ruleBtn">Apply</button>
         </div>
+        <p class="hint" id="scanFdrNote" style="margin:4px 0 0"></p>
         <div class="actions" style="margin-top:6px">
           <span>or the best condition from the top</span>
           <input type="number" id="topN" value="5" min="1" style="width:56px">
@@ -579,7 +586,7 @@ const S = {
 /* Column dropdowns are always sorted A-Z (case-insensitive, numbers in natural order: VEH2 before VEH10).
    Placeholder options ("(none)", "whole network", blank) stay on top. Applies to every column list,
    including ones built later, through a MutationObserver. */
-const COLUMN_SELECTS = "#latCol, #lonCol, #focusCol, #g2Col, #extraCol, #hrnWithin, #ccCol, #pfSevCol, #pfDate, [data-fgcol], [data-pfccol], [data-pfrole]";
+const COLUMN_SELECTS = "#latCol, #lonCol, #crashRoadCol, #roadNameCol, #focusCol, #g2Col, #extraCol, #hrnWithin, #ccCol, #pfSevCol, #pfDate, [data-fgcol], [data-pfccol], [data-pfrole]";
 const colCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
 function sortColumnSelect(sel) {
   if (sel._sorting) return;
@@ -722,6 +729,11 @@ function fillSelect(sel, names, preferred, blank) {
   if (preferred && names.includes(preferred)) sel.value = preferred;
 }
 function updateBuildEnabled() { $("buildBtn").disabled = !(S.crash && S.road); }
+function fillNameSelects() {
+  if (S.crash) fillSelect($("crashRoadCol"), S.crash.columns.map((c) => c.name), $("crashRoadCol").value || S.crash.street_column, true);
+  if (S.road) fillSelect($("roadNameCol"), S.road.columns, $("roadNameCol").value || S.road.name_column, true);
+  else $("roadNameCol").innerHTML = '<option value="">(load the road file)</option>';
+}
 
 $("crashFile").onchange = async (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -737,6 +749,7 @@ $("crashFile").onchange = async (e) => {
     setStatus($("crashStatus"), `${fmt(d.rows)} crashes, ${d.columns.length} columns${d.sheet ? " \u2014 read from " + d.sheet : ""}${d.merged ? `; ${fmt(d.merged)} spelling variants merged (e.g. CITY STREET = City Street)` : ""}`, "ok");
     invalidateFrom(2); $("to2").classList.add("hidden");
     S.pf = null; $("pfLaunch").classList.remove("hidden"); updateRepProfileNote();
+    $("crashRoadCol").value = ""; fillNameSelects();
   } catch (err) { S.crash = null; $("pfLaunch").classList.add("hidden"); setStatus($("crashStatus"), err.message, "err"); }
   updateBuildEnabled();
 };
@@ -747,6 +760,7 @@ $("roadFile").onchange = async (e) => {
   try {
     const d = await upload("road", f);
     S.road = d;
+    $("roadNameCol").value = ""; fillNameSelects();
     setStatus($("roadStatus"), `${fmt(d.rows)} road segments, ${d.columns.length} attributes${d.merged ? `; ${fmt(d.merged)} spelling variants merged` : ""}`, "ok");
     const gj = await apiGet("/api/geometry");
     S.features = gj.features;
@@ -762,7 +776,8 @@ $("buildBtn").onclick = async () => {
   $("buildBtn").disabled = true; setStatus($("buildStatus"), "Matching crashes to roads ...");
   try {
     const st = await api("/api/build-map", {lat_col: $("latCol").value, lon_col: $("lonCol").value,
-      crash_crs: $("crashCrs").value || "4326", tolerance_ft: +$("tolFt").value || 100});
+      crash_crs: $("crashCrs").value || "4326", tolerance_ft: +$("tolFt").value || 100,
+      crash_road_col: $("crashRoadCol").value, road_name_col: S.road ? $("roadNameCol").value : undefined});
     S.mapStats = st;
     const pct = st.with_coordinates ? Math.round(100 * st.matched / st.with_coordinates) : 0;
     $("mapStats").classList.remove("hidden");
@@ -771,9 +786,12 @@ $("buildBtn").onclick = async () => {
       <div>With coordinates</div><div><b>${fmt(st.with_coordinates)}</b></div>
       <div>Matched to a road</div><div><b>${fmt(st.matched)}</b> (${pct}%)</div>
       <div>Not matched (&gt; ${st.tolerance_ft} ft)</div><div><b>${fmt(st.unmatched)}</b></div>
+      <div title="Crashes exactly as near to two or more road segments (e.g. on the crossing point or shared end of two segments). Each gets one road by a fixed rule, so the result does not change if the road file is re-ordered.">Equally near 2+ roads</div><div id="tieSummary">${tieSummary(st)}</div>
       <div>Median snap distance</div><div><b>${st.median_distance_ft == null ? "-" : st.median_distance_ft.toFixed(0) + " ft"}</b></div>
       <div>Road segments / miles</div><div><b>${fmt(st.roads)}</b> / ${st.network_miles.toFixed(0)}</div></div>
       ${pct < 50 ? '<div class="status warn" style="margin-top:6px">Less than half of the crashes matched. Check the coordinate columns / EPSG code, or raise the snap distance.</div>' : ""}`;
+    $("mapStats").insertAdjacentHTML("beforeend", '<div id="tieBox"></div>');
+    if (st.tied) await tieLoad();
     drawCrashPoints(await apiGet("/api/crash-points"));
     map.fitBounds(st.bounds);
     setStatus($("buildStatus"), "Map built.", "ok");
@@ -785,6 +803,44 @@ $("buildBtn").onclick = async () => {
   updateBuildEnabled();
 };
 $("to2").onclick = async () => { goStep(2); await loadFocusColumns(); };
+
+/* tied crashes: one dropdown per crash, to choose the segment yourself */
+const TIE_RULE = {"name match": "street name", "stable key": "fixed rule", "your choice": "your choice", nearest: "nearest"};
+function tieSummary(st) {
+  if (!st.tied) return "<b>0</b>";
+  const parts = [[st.tied_by_name, "by street name"], [st.tied_by_user, "by your choice"], [st.tied_by_key, "by fixed rule"]]
+    .filter((x) => x[0]).map((x) => `${fmt(x[0])} ${x[1]}`);
+  return `<b>${fmt(st.tied)}</b> &middot; ${parts.join(", ")} &middot; <a href="#" id="tieOpen">review</a> &middot; <a href="/api/ties-csv" download="hrn_tied_crashes.csv">CSV</a>`;
+}
+async function tieLoad() {
+  S.ties = await apiGet("/api/ties");
+  tieRender(false);
+}
+function tieRender(open) {
+  const d = S.ties, box = $("tieBox");
+  if (!box || !d || !d.rows.length) { if (box) box.innerHTML = ""; return; }
+  $("tieSummary").innerHTML = tieSummary(d);
+  $("tieOpen").onclick = (e) => { e.preventDefault(); const det = box.querySelector("details"); if (det) det.open = !det.open; };
+  box.innerHTML = `<details style="margin-top:8px"${open ? " open" : ""}><summary style="cursor:pointer"><b>Crashes equally near 2+ roads (${fmt(d.rows.length)})</b> &ndash; choose the segment</summary>
+    <p class="hint" style="margin:4px 0">These crashes are exactly as close to two or more segments (usually on an intersection or where segments join), so distance alone cannot decide. Pick the segment the crash belongs to; your choices are kept if you build the map again.</p>
+    <table class="cc"><thead><tr><th>Crash row</th><th class="l">Crash street</th><th class="l">Segment</th><th class="l">Decided by</th></tr></thead><tbody>
+    ${d.rows.map((r) => `<tr><td>${fmt(r.crash_row)}</td><td class="l">${esc(r.street || "-")}</td>
+      <td class="l"><select data-tie="${r.crash_idx}">${r.options.map((o) => `<option value="${o.id}"${o.id === r.road_id ? " selected" : ""}>${esc(o.label)}${o.id === r.auto_road_id ? " (automatic)" : ""}</option>`).join("")}</select></td>
+      <td class="l">${TIE_RULE[r.rule] || esc(r.rule)}</td></tr>`).join("")}
+    </tbody></table>
+    <div class="actions" style="margin-top:6px"><button class="btn secondary" id="tieApply">Apply my choices</button><span class="status" id="tieStatus"></span></div></details>`;
+  $("tieApply").onclick = async () => {
+    const choices = {};
+    box.querySelectorAll("[data-tie]").forEach((s) => { choices[s.dataset.tie] = +s.value; });
+    try {
+      S.ties = await api("/api/ties-set", {choices});
+      if (S.mapStats) Object.assign(S.mapStats, {tied: S.ties.tied, tied_by_name: S.ties.tied_by_name, tied_by_key: S.ties.tied_by_key, tied_by_user: S.ties.tied_by_user});
+      tieRender(true);
+      invalidateFrom(3);
+      setStatus($("tieStatus"), "Saved. Run the Step 3 scan again to use them.", "ok");
+    } catch (err) { setStatus($("tieStatus"), err.message, "err"); }
+  };
+}
 
 /* ---------- Step 2 ---------- */
 async function loadFocusColumns() {
@@ -1668,7 +1724,8 @@ function cvRender() {
       if (v == null) { h += `<td style="background:#f6f6f4" title="Not enough data"></td>`; continue; }
       const strong = v >= thr && !outs.has(i) && !outs.has(j);
       const tip = `${d.names[i]}\n${d.names[j]}\nV = ${v.toFixed(3)}, p = ${d.P[i][j] < 0.0001 ? "<0.0001" : d.P[i][j].toFixed(4)}, ${fmt(d.N[i][j])} crashes` +
-        (d.LOW[i][j] > 0.2 ? `\n${Math.round(100 * d.LOW[i][j])}% of cells have an expected count under 5: p is less reliable` : "") + "\nClick for the cross-tab";
+        (d.SPARSE && d.SPARSE[i][j] ? `\nSparse table (${Math.round(100 * d.LOW[i][j])}% of expected counts under 5): p is not reliable, V is descriptive only` : "")
+        + (d.V_RAW && d.V_RAW[i][j] != null ? `\nV shown is bias-corrected (uncorrected ${d.V_RAW[i][j].toFixed(3)})` : "") + "\nClick for the cross-tab";
       h += `<td class="${strong ? "red" : ""}" data-ci="${i}" data-cj="${j}" style="cursor:pointer;background:${cvColor(v)};color:${v >= 0.45 ? "#fff" : "#1f2328"}" title="${esc(tip)}">${v.toFixed(2).replace(/^0/, "")}</td>`;
     }
     h += "</tr>";
@@ -1768,14 +1825,14 @@ function renderScreening() {
       cm.colof.forEach((cc, i) => {
         if (cc !== c || cm.sources[i] === "outcome") return;  // per-value crash outcomes are part of the total: not a trend
         const x = cm.rho[o][i];
-        if (x != null && (r.rho == null || Math.abs(x) > Math.abs(r.rho))) { r.rhoN = cm.n ? cm.n[o][i] : null; r.rho = x; r.rhoAt = cm.names[i].includes(" = ") ? cm.names[i].split(" = ").slice(1).join(" = ") : ""; }
+        if (x != null && (r.rho == null || Math.abs(x) > Math.abs(r.rho))) { r.rhoN = cm.n ? cm.n[o][i] : null; r.rhoP = cm.p ? cm.p[o][i] : rhoP(x, r.rhoN); r.rho = x; r.rhoAt = cm.names[i].includes(" = ") ? cm.names[i].split(" = ").slice(1).join(" = ") : ""; }
         cm.colof.forEach((c2, j) => { if (c2 !== c && !c2.startsWith("__") && cm.sources[j] !== "outcome" && cm.rho[i][j] != null && Math.abs(cm.rho[i][j]) >= thrR) r.ov.add(label(c2)); });
       });
     }
     if (cv) {
       const i = cv.colof.indexOf(c), o = cv.outcome[0];
       if (i >= 0) {
-        r.v = cv.V[o][i]; r.p = cv.P[o][i]; r.kind = colOrdered(c) ? "ordered" : "unordered";
+        r.v = cv.V[o][i]; r.p = cv.P[o][i]; r.sparse = !!(cv.SPARSE && cv.SPARSE[o][i]); r.kind = colOrdered(c) ? "ordered" : "unordered";
         cv.colof.forEach((c2, j) => { if (j !== i && !c2.startsWith("__") && cv.V[i][j] != null && cv.V[i][j] >= thrV) r.ov.add(label(c2)); });
       }
     }
@@ -1801,7 +1858,7 @@ function renderScreening() {
     h += `<tr><td>${esc(label(r.c))}<span class="cm-tag ${r.c.startsWith("road:") ? "road" : "crash"}">${r.c.startsWith("road:") ? "road" : "crash"}</span>${r.kind ? `<span class="cm-tag" style="background:#eef0f3;color:#5b6470">${r.kind}</span>` : ""}</td>
       <td class="st" style="color:${r.rho == null ? "inherit" : r.rho > 0 ? "#b42318" : "#185fa5"}" title="${r.rhoAt ? "strongest value: " + esc(r.rhoAt) : ""}">${r.rho == null ? "&ndash;" : cmFmt(r.rho)}${r.rhoAt ? `<small style="display:block;font-weight:400;color:var(--muted)">${esc(r.rhoAt)}</small>` : ""}</td>
       <td class="st">${r.v == null ? "&ndash;" : r.v.toFixed(2)} <small style="font-weight:400;color:var(--muted)">${strength(r.v)}</small></td>
-      <td>${r.p == null ? "&ndash;" : r.p < 0.0001 ? "&lt;0.0001" : r.p.toFixed(4)}</td>
+      <td${r.sparse ? ' title="Sparse table: more than 20% of expected counts are under 5 (or one is under 1), so this p is not reliable. Treat V as descriptive only."' : ""}>${r.p == null ? "&ndash;" : r.p < 0.0001 ? "&lt;0.0001" : r.p.toFixed(4)}${r.sparse ? ' <small style="color:#9a5b00">sparse</small>' : ""}</td>
       <td class="ov">${[...r.ov].slice(0, 4).map(esc).join(", ")}${r.ov.size > 4 ? ` +${r.ov.size - 4}` : ""}</td>
       <td><button class="link" data-scc="${esc(r.c)}">Column check &rsaquo;</button></td></tr>`;
   });
@@ -1838,8 +1895,8 @@ function cpPayload() {
     const zero = cmPick(r.c).zero;  // "0 = blank": 0 is not recorded, so it is not a value to test
     const conds = ccConds(r.c).filter((q) => !(zero && (String(q.value).trim() === "0" || /^0(\.0+)?$/.test(String(q.value).trim()))));
     return {column: r.c, conditions: conds, ordered: colOrdered(r.c),
-      screen: isRho ? {method: "Spearman", value: r.rho, p: rhoP(r.rho, r.rhoN), at: r.rhoAt}
-        : r.v != null ? {method: "Cramer's V", value: r.v, p: r.p} : {}};
+      screen: isRho ? {method: "Spearman", value: r.rho, p: r.rhoP, at: r.rhoAt}
+        : r.v != null ? {method: "Cramer's V", value: r.v, p: r.p, sparse: !!r.sparse} : {}};
   }).filter((c) => c.conditions.length);
   return {focus: {column: S.focus.column, values: setTypes(S.cur)}, extra: S.extra, columns: cols,
     alpha: +$("cpAlpha").value || 0.05, min_n: +$("cpMinN").value || 0, min_ratio: +$("cpMinRatio").value || 0,
@@ -1878,8 +1935,8 @@ function cpRender() {
       <td style="font-weight:600;color:${isR && r.stat != null ? (r.stat > 0 ? "#b42318" : "#185fa5") : "inherit"}">${isR && r.stat != null ? cmFmt(r.stat) + `<small style="display:block;font-weight:400;color:var(--muted)">${strength(r.stat)}</small>` : "&ndash;"}</td>
       <td>${isR ? pFmt(r.p) : "&ndash;"}</td>
       <td style="font-weight:600">${isV && r.stat != null ? r.stat.toFixed(2) + `<small style="display:block;font-weight:400;color:var(--muted)">${strength(r.stat)}</small>` : "&ndash;"}</td>
-      <td>${isV ? pFmt(r.p) : "&ndash;"}</td>
-      <td>${r.screen_flag ? "<b>yes</b>" : "no"}</td>
+      <td${r.sparse ? ' title="Sparse table: the chi-square p is not reliable, so V is descriptive only and cannot flag the column."' : ""}>${isV ? pFmt(r.p) + (r.sparse ? ' <small style="color:#9a5b00">sparse</small>' : "") : "&ndash;"}</td>
+      <td>${r.screen_flag ? "<b>yes</b>" : r.sparse ? '<span title="Sparse table: descriptive only">no (sparse)</span>' : "no"}</td>
       <td class="l" style="text-align:left;white-space:normal;min-width:260px;max-width:460px">${vals}</td>
       <td>${r.max_points || ""}</td>
       <td>${r.binom_flag ? "<b>yes</b>" : "no"}</td>
@@ -1964,7 +2021,7 @@ function ccRender() {
   let h = `<table class="cc"><thead><tr><th title="Tick to use the value as a risk factor (same as ticking it in the table)">Factor</th><th>Value</th><th title="Segments with the value${road ? "" : " (where these crashes happened)"}">Segments</th><th>Miles</th>
     <th title="Share of network miles with the value">pN</th><th title="All crashes with the value">All crashes</th><th title="Share of all crashes">pC</th>
     <th title="Focus crashes with the value">NF</th><th title="Share of focus crashes">pF</th><th title="NF / miles">Crashes / mi</th>
-    <th>pF / pN</th><th title="One-sided binomial test vs pN">p (vs pN)</th><th>pF / pC</th><th title="One-sided binomial test vs pC">p (vs pC)</th>
+    <th>pF / pN</th><th title="One-sided binomial test vs pN">p (vs pN)</th><th>pF / pC</th><th title="One-sided Fisher exact (hypergeometric) test vs pC">p (vs pC)</th>
     <th>Based On</th><th>Weight</th>${G2c ? `<th title="${esc(g2Name())} crashes of this type with the value">${esc(g2Name())} #</th><th title="How many times more common ${esc(g2Name())} crashes are with this value than normal">${esc(g2Name())} &times; normal</th><th>${esc(g2Name())} Prob.</th>` : ""}</tr></thead><tbody>`;
   rows.forEach((r) => {
     const keep = ["Both", "Network", "Tot Crash"].includes(r.based_on);
@@ -1991,7 +2048,7 @@ function ccRender() {
   h = quick + h;
   h += `<p class="hint" style="margin-top:10px;max-width:900px"><b>NF</b> focus crashes with the value &middot; <b>pF</b> their share of all focus crashes &middot;
     <b>pN</b> share of network miles with the value${road ? "" : " (not applicable to a crash column)"} &middot; <b>pC</b> share of all crashes with the value.
-    <b>p</b> = one-sided exact binomial test: the chance of seeing NF or more focus crashes if they fell on the value in proportion to pN (or pC); green = below &alpha; = ${d.alpha}.
+    <b>p</b> = the chance of seeing NF or more focus crashes if the value made no difference: vs pN an exact one-sided binomial test; vs pC an exact one-sided Fisher (hypergeometric) test, because focus crashes are part of all crashes. Green = below &alpha; = ${d.alpha}.
     <b>Network</b> = pF &gt; pN and significant; <b>Tot Crash</b> = pF &gt; pC and significant; <b>Both</b> = both (weight 2, otherwise 1).
     Also requires NF &ge; ${d.min_n}${d.min_ratio ? ` and a ratio &ge; ${d.min_ratio}&times;` : ""}.</p>`;
   $("ccMain").innerHTML = h;
@@ -2509,6 +2566,7 @@ function renderColumnsView() {
 
 function renderScan() {
   const d = S.scan, showAll = $("showAll").checked;
+  $("scanFdrNote").innerHTML = d.n_tests ? `<b>Exploratory scan:</b> ${fmt(d.n_tests)} conditions were tested, so about ${fmt(Math.round(0.05 * d.n_tests))} could pass a raw 95% Prob. by chance alone. Keep <i>adjust for many tests</i> on, and where you can, confirm the chosen factors on another period (e.g. pick factors on 2021&ndash;2023, check them on 2024&ndash;2025).` : "";
   $("showAllWrap").classList.toggle("hidden", $("viewMode").value !== "values");
   if ($("viewMode").value !== "values") {
     const G2s = d.has_group2, n1s = setName(S.cur), n2s = g2Name();
@@ -2578,7 +2636,7 @@ function renderScan() {
       const key = condKey(c), sel = S.selected.has(key), exp = c.n_focus - c.excess;
       const tip = `${c.label}: ${n1} crashes are ${c.lift == null ? "-" : c.lift.toFixed(2)}x as common as normal here. `
         + `${fmt(c.n_focus)} observed vs about ${fmt(Math.round(exp))} expected (${Math.round(c.excess) >= 0 ? fmt(Math.round(c.excess)) + " extra" : fmt(Math.round(-c.excess)) + " fewer"}). `
-        + `Prob. ${pct(c.prob)} that this is more than chance. ${fmt(c.n_all)} crashes of all types meet this condition.`
+        + `Prob. ${pct(c.prob)} that this is more than chance (p ${c.p == null ? "-" : c.p < 0.0001 ? "< 0.0001" : c.p.toFixed(4)}; adjusted for the ${fmt(d.n_tests || 0)} tests in this scan, q ${c.q == null ? "-" : c.q < 0.0001 ? "< 0.0001" : c.q.toFixed(4)}). ${fmt(c.n_all)} crashes of all types meet this condition.`
         + (c.over ? "" : " (Not over-represented, or fewer than the minimum crashes.)");
       const cls = [sel ? "sel" : "", c.over ? "" : "dim", i === rows.length - 1 ? "lastrow" : ""].join(" ");
       html += `<tr data-key="${esc(key)}" title="${esc(tip)}" class="${cls}">
@@ -2624,11 +2682,12 @@ function updateSelCount() {
 }
 $("ruleBtn").onclick = () => {
   const p = (+$("ruleProb").value || 0) / 100, s = (+$("ruleShare").value || 0) / 100;
-  const meets = (prob, share) => prob != null && prob >= p && share >= s;
+  const fdr = $("ruleFdr").checked;
+  const meets = (prob, share, q) => prob != null && prob >= p && share >= s && (!fdr || (q != null && 1 - q >= p));
   S.selected = new Map();
   S.scan.columns.forEach((col) => col.conditions.forEach((c) => {
     if (!passesFilter(c)) return;
-    if (meets(c.prob, c.share) || (c.g2 && meets(c.g2.prob, c.g2.share))) S.selected.set(condKey(c), c);
+    if (meets(c.prob, c.share, c.q) || (c.g2 && meets(c.g2.prob, c.g2.share, c.g2.q))) S.selected.set(condKey(c), c);
   }));
   renderScan();
 };
@@ -2796,7 +2855,18 @@ $("hrnMode").onchange = () => {
 ["hrnP1", "hrnP2", "hrnWithin"].forEach((id) => $(id).onchange = requestScore);
 
 function requestScore() { clearTimeout(scoreTimer); scoreTimer = setTimeout(runScore, 250); }
+function hrnCheck() {
+  const sc = $("hrnMode").value === "score", a = $("hrnP1").value === "" ? (sc ? 75 : 5) : +$("hrnP1").value,
+    b = $("hrnP2").value === "" ? (sc ? 50 : 10) : +$("hrnP2").value;
+  if (!isFinite(a) || !isFinite(b) || a < 0 || b < 0) return "Primary and Secondary must be 0% or more.";
+  if (sc && (a > 100 || b > 100)) return "Primary and Secondary must be 100% of the Max Score or less.";
+  if (sc && a < b) return `Primary (${a}% of Max) must be at least Secondary (${b}% of Max).`;
+  if (!sc && a + b > 100) return `Primary (${a}%) + Secondary (${b}%) is more than 100% of segments. Lower one so they add up to 100% or less.`;
+  return "";
+}
 async function runScore() {
+  const bad = hrnCheck();
+  if (bad) { setStatus($("scoreStatus"), bad, "err"); return; }
   if (!S.crashTypes.length) { setStatus($("scoreStatus"), "Tick at least one value.", "warn"); if (scoreGroup) { map.removeLayer(scoreGroup); scoreGroup = null; } return; }
   setStatus($("scoreStatus"), "Scoring the network ...");
   try {
@@ -2830,6 +2900,8 @@ function renderHrnSummary() {
 
 /* Step 4 exports: Word report and Excel */
 async function downloadReport(kind, btn) {
+  const bad = hrnCheck();
+  if (bad) { setStatus($("repStatus"), bad, "err"); return; }
   if (!S.crashTypes.length) { setStatus($("repStatus"), "Tick at least one value.", "warn"); return; }
   btn.disabled = true; setStatus($("repStatus"), "Building " + (kind === "docx" ? "report" : "workbook") + " ...");
   try {
@@ -2908,6 +2980,7 @@ async function showRoadPopup(e, props, r) {
   html += `Score <b>${numFmt(r.s)}</b> of ${numFmt(d.max_score)} (${Math.round(100 * r.z)}%)`
     + (r.rk != null ? ` &middot; top ${(100 * r.rk).toFixed(1)}%${d.within ? " of " + esc(r.g) : ""}` : "") + "<br>";
   html += r.f.length ? r.f.map((i) => `&bull; ${esc(d.factors[i])} <small>(weight ${numFmt(d.weights[i])})</small>`).join("<br>") : "<i>no factors</i>";
+  if (r.fx && r.fx.length) html += `<br><small style="color:var(--muted)" title="Met, but a higher-weight value of the same column already counts (one value per column), or the weight is 0">Also met, not counted: ${r.fx.map((i) => esc(d.factors[i])).join("; ")}</small>`;
   html += `<br><small>Crash history (not used in the score): ${r.c} focus crash${r.c === 1 ? "" : "es"}` + (r.mi ? `, ${fmtMi(r.mi)} mi, ${fmtCpm(r.cpm)}/mi` : "") + "</small>";
   const popup = L.popup({maxWidth: 360}).setLatLng(e.latlng).setContent(html).openOn(map);
   try {
@@ -2937,7 +3010,7 @@ $("expCsv").onclick = () => {
   if (!S.score) return;
   const d = S.score, q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
   const round = (v, k) => v == null ? "" : +v.toFixed(k);
-  const head = ["road_id", "name", "length_mi", "hrn", "score", "max_score", "score_pct", "top_pct_in_group", "group", "factors_met",
+  const head = ["road_id", "name", "length_mi", "hrn", "score", "max_score", "score_pct", "top_pct_in_group", "group", "factors_counted",
     "focus_crashes", "crashes_per_mi", ...d.types.map((t) => "crashes_" + t), "factors"];
   const lines = [head.map(q).join(",")];
   visibleRows().sort((a, b) => b.s - a.s).forEach((r) => lines.push([r.id, S.features[r.id].properties.name,
@@ -2950,7 +3023,7 @@ $("expGeo").onclick = () => {
   const d = S.score;
   const feats = visibleRows().map((r) => ({type: "Feature", geometry: S.features[r.id].geometry,
     properties: {road_id: r.id, name: S.features[r.id].properties.name, length_mi: r.mi, hrn: tierName(r), score: r.s,
-      max_score: d.max_score, score_pct: r.z, top_pct_in_group: r.rk, group: r.g, factors_met: r.n, focus_crashes: r.c,
+      max_score: d.max_score, score_pct: r.z, top_pct_in_group: r.rk, group: r.g, factors_counted: r.n, focus_crashes: r.c,
       crashes_per_mi: r.cpm, factors: r.f.map((i) => d.factors[i]).join("; ")}}));
   download("hrn_segments.geojson", JSON.stringify({type: "FeatureCollection", features: feats}), "application/geo+json");
 };

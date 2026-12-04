@@ -1,8 +1,11 @@
-pandas
-numpy
-geopandas
-shapely
-pyproj
-pyogrio
-openpyxl
-python-docx
+# Tested ranges. Upgrade one at a time and run:  python -m pytest -q tests
+pandas>=2.1,<3.1
+numpy>=1.26,<2.6
+geopandas>=0.14,<1.2
+shapely>=2.0,<2.2
+pyproj>=3.6,<3.8
+pyogrio>=0.7,<0.12
+openpyxl>=3.1,<3.2
+python-docx>=1.1,<1.3
+# for the tests only
+pytest>=7,<10
